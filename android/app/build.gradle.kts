@@ -93,14 +93,23 @@ android {
         getByName("dev").java.srcDir("src/gms/kotlin")
     }
 
+    // R8 plus resource shrinking is by far the slowest part of a release
+    // build: ~22 minutes of a CI job that otherwise finishes in five, on a
+    // two-core runner. Shipping builds keep it on; the dev flavour exists only
+    // to be installed and poked at, so CI turns it off with
+    // ORG_GRADLE_PROJECT_absorbMinify=false and gets a build it can actually
+    // finish. Defaults to on, so nothing changes for a normal release.
+    val absorbMinify =
+        (project.findProperty("absorbMinify") as String?) != "false"
+
     buildTypes {
     debug {
         signingConfig = signingConfigs.getByName("release")
     }
     release {
         signingConfig = signingConfigs.getByName("release")
-        isMinifyEnabled = true
-        isShrinkResources = true
+        isMinifyEnabled = absorbMinify
+        isShrinkResources = absorbMinify
         proguardFiles(
             getDefaultProguardFile("proguard-android-optimize.txt"),
             "proguard-rules.pro"

@@ -93,7 +93,15 @@ jobs:
       # android-arm + android-arm64 covers every real phone; dropping
       # android-x64 (emulator only) cuts a third of the AOT work and of the
       # disk the release build needs.
+      #
+      # absorbMinify=false skips R8 and resource shrinking. They cost ~22
+      # minutes on this runner - more than the whole of the rest of the job -
+      # and the dev flavour is only ever installed by hand for testing, so
+      # paying that price buys nothing. Shipping builds are unaffected: the
+      # Gradle default stays on.
       - name: Build dev APK
+        env:
+          ORG_GRADLE_PROJECT_absorbMinify: 'false'
         run: |
           df -h /
           flutter build apk --flavor dev --release \
