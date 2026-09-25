@@ -77,9 +77,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return beta == null ? base : '$base (${l.betaLabel(beta)})';
   }
   AutoRewindSettings _rewindSettings = const AutoRewindSettings();
-  bool _skipIntroOutroEnabled = false;
-  double _skipIntroSeconds = 15.0;
-  double _skipOutroSeconds = 15.0;
   double _defaultSpeed = 1.0;
 
   void _setDefaultSpeed(double v) {
@@ -1044,12 +1041,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final episodeNotifMinutes = await PlayerSettings.getEpisodeNotifIntervalMinutes();
     final duckBriefInterruptions = await PlayerSettings.getDuckBriefInterruptions();
     final autoplayOnCarConnect = await PlayerSettings.getAutoplayOnCarConnect();
-    // Skip intro/outro is read outside the Future.wait above on purpose: that
-    // list is index-addressed and results.last is taken, so appending to it
-    // would shift every index after the insertion point.
-    final skipIntroOutroEnabled = await PlayerSettings.getSkipIntroOutroEnabled();
-    final skipIntroSeconds = await PlayerSettings.getSkipIntroSeconds();
-    final skipOutroSeconds = await PlayerSettings.getSkipOutroSeconds();
     if (mounted) setState(() {
       _podcastTabEnabled = podcastTabEnabled;
       _podcastTabLibraryId = podcastTabLibraryId;
@@ -1060,9 +1051,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _rmabBaseUrl = rmabBaseUrl;
       _rmabApiToken = rmabApiToken;
       _rewindSettings = s;
-      _skipIntroOutroEnabled = skipIntroOutroEnabled;
-      _skipIntroSeconds = skipIntroSeconds;
-      _skipOutroSeconds = skipOutroSeconds;
       _defaultSpeed = speed;
       _wifiOnlyDownloads = wifiOnly;
       _autoDownloadOnStream = autoDlStream;
@@ -1514,32 +1502,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveRewind(AutoRewindSettings s) async {
     setState(() => _rewindSettings = s);
     await s.save();
-  }
-
-  /// Persists the skip intro/outro trio. Each value is written independently so
-  /// a partial save can never leave the switch on with stale durations.
-  Future<void> _saveSkipIntroOutro({
-    bool? enabled,
-    double? introSeconds,
-    double? outroSeconds,
-  }) async {
-    final newEnabled = enabled ?? _skipIntroOutroEnabled;
-    final newIntro = introSeconds ?? _skipIntroSeconds;
-    final newOutro = outroSeconds ?? _skipOutroSeconds;
-    setState(() {
-      _skipIntroOutroEnabled = newEnabled;
-      _skipIntroSeconds = newIntro;
-      _skipOutroSeconds = newOutro;
-    });
-    if (enabled != null) {
-      await PlayerSettings.setSkipIntroOutroEnabled(newEnabled);
-    }
-    if (introSeconds != null) {
-      await PlayerSettings.setSkipIntroSeconds(newIntro);
-    }
-    if (outroSeconds != null) {
-      await PlayerSettings.setSkipOutroSeconds(newOutro);
-    }
   }
 
   String _rewindLabel(int seconds, AppLocalizations l) {
@@ -2981,89 +2943,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ..._buildRewindPreviews(cs, tt, l),
                             ],
                           ),
-                        ),
-                      ),
-                    ],
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    // ── Skip intro / outro ──
-                    // Trims a fixed number of seconds off the start and end of
-                    // every track in the book, which is what serialised
-                    // audiobooks with a repeated opening/closing need.
-                    SwitchListTile(
-                      title: Text(l.skipIntroOutro),
-                      subtitle: Text(
-                        _skipIntroOutroEnabled
-                            ? l.skipIntroOutroOnSubtitle(
-                                _skipIntroSeconds.round().toString(),
-                                _skipOutroSeconds.round().toString())
-                            : l.autoRewindOffSubtitle,
-                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
-                      value: _skipIntroOutroEnabled,
-                      onChanged: _loaded
-                          ? (v) => _saveSkipIntroOutro(
-                                enabled: v,
-                                // Turning the switch on while both windows sit
-                                // at zero would look like a dead toggle. Seed
-                                // them so the feature visibly does something.
-                                introSeconds: v &&
-                                        _skipIntroSeconds <= 0 &&
-                                        _skipOutroSeconds <= 0
-                                    ? 15.0
-                                    : null,
-                                outroSeconds: v &&
-                                        _skipIntroSeconds <= 0 &&
-                                        _skipOutroSeconds <= 0
-                                    ? 15.0
-                                    : null,
-                              )
-                          : null,
-                    ),
-                    if (_skipIntroOutroEnabled) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(l.skipIntroLength,
-                              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
-                            Text(l.secondsValue(_skipIntroSeconds.round().toString()),
-                              style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600, color: cs.primary)),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Slider(
-                          value: _skipIntroSeconds,
-                          min: 0, max: 120, divisions: 120,
-                          label: l.secondsValue(_skipIntroSeconds.round().toString()),
-                          // Only commit on release - writing prefs on every tick
-                          // would hammer SharedPreferences while dragging.
-                          onChanged: (v) => setState(() => _skipIntroSeconds = v.roundToDouble()),
-                          onChangeEnd: (v) => _saveSkipIntroOutro(introSeconds: v.roundToDouble()),
-                        ),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(l.skipOutroLength,
-                              style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
-                            Text(l.secondsValue(_skipOutroSeconds.round().toString()),
-                              style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600, color: cs.primary)),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Slider(
-                          value: _skipOutroSeconds,
-                          min: 0, max: 120, divisions: 120,
-                          label: l.secondsValue(_skipOutroSeconds.round().toString()),
-                          onChanged: (v) => setState(() => _skipOutroSeconds = v.roundToDouble()),
-                          onChangeEnd: (v) => _saveSkipIntroOutro(outroSeconds: v.roundToDouble()),
                         ),
                       ),
                     ],

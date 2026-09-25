@@ -643,20 +643,23 @@ class _CardSpeedButtonInlineState extends State<CardSpeedButtonInline> {
 
 /// Intro/outro trimmer for the book currently on the card.
 ///
-/// Lives here rather than only in Settings → Playback because the decision to
-/// trim is always made while listening, and hunting through Settings for it
-/// after the opening credits have already played is useless.
+/// The card is the only place this is configured — it used to sit in
+/// Settings → Playback as well, but the decision to trim is always made while
+/// listening and hunting through Settings after the opening credits have
+/// already played is useless.
+///
+/// Because there is no second editor, the values written here are the **global**
+/// ones: set it once in whichever book you happen to be playing and every book
+/// follows. Writing a per-book override instead would have meant configuring
+/// the same 片头 fifteen times over, and there would be no way left to change
+/// the default. Any override left behind by an earlier build is cleared, so the
+/// number shown here is always the number in force.
 ///
 /// Reads and writes [PlayerSettings] directly instead of going through
-/// [AudioPlayerService]: the intent is "remember this for this book", not
-/// "seek right now". The player picks the values up on the next track
-/// transition, and because it listens to [PlayerSettings.settingsChanged] the
-/// card button behind this sheet refreshes as soon as anything is saved.
-///
-/// Slider changes are saved as *per-book* overrides when [itemId] is known, so
-/// tuning one serialised audiobook does not silently change every other book.
-/// The master on/off switch stays global — it is the one thing a user expects
-/// to apply everywhere.
+/// [AudioPlayerService]: the intent is "remember this", not "seek right now".
+/// The player picks the values up on the next position tick, and because it
+/// listens to [PlayerSettings.settingsChanged] the card button behind this
+/// sheet refreshes as soon as anything is saved.
 class CardSkipSheet extends StatefulWidget {
   final Color accent;
   final String? itemId;
@@ -674,49 +677,39 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
   double _intro = _seedSeconds;
   double _outro = _seedSeconds;
   bool _loaded = false;
-  bool _hasBookOverride = false;
 
   @override void initState() { super.initState(); _load(); }
 
   Future<void> _load() async {
-    final itemId = widget.itemId;
     final enabled = await PlayerSettings.getSkipIntroOutroEnabled();
-    final bookIntro = itemId == null
-        ? null : await PlayerSettings.getBookSkipIntroSeconds(itemId);
-    final bookOutro = itemId == null
-        ? null : await PlayerSettings.getBookSkipOutroSeconds(itemId);
-    final intro = bookIntro ?? await PlayerSettings.getSkipIntroSeconds();
-    final outro = bookOutro ?? await PlayerSettings.getSkipOutroSeconds();
+    final intro = await PlayerSettings.getSkipIntroSeconds();
+    final outro = await PlayerSettings.getSkipOutroSeconds();
     if (!mounted) return;
     setState(() {
       _enabled = enabled;
       _intro = intro.clamp(0.0, 120.0);
       _outro = outro.clamp(0.0, 120.0);
-      _hasBookOverride = bookIntro != null || bookOutro != null;
       _loaded = true;
     });
   }
 
-  Future<void> _saveIntro(double seconds) async {
+  /// Drops a per-book override left behind by an earlier build, so the global
+  /// value written below is what actually takes effect. Without this, a book
+  /// that already had an override would keep ignoring the slider.
+  Future<void> _clearLegacyOverride() async {
     final itemId = widget.itemId;
-    if (itemId != null) {
-      await PlayerSettings.setBookSkipIntroSeconds(itemId, seconds);
-      if (mounted) setState(() => _hasBookOverride = true);
-      PlayerSettings.notifySettingsChanged();
-    } else {
-      await PlayerSettings.setSkipIntroSeconds(seconds);
-    }
+    if (itemId == null) return;
+    await PlayerSettings.clearBookSkipOverrides(itemId);
+  }
+
+  Future<void> _saveIntro(double seconds) async {
+    await PlayerSettings.setSkipIntroSeconds(seconds);
+    await _clearLegacyOverride();
   }
 
   Future<void> _saveOutro(double seconds) async {
-    final itemId = widget.itemId;
-    if (itemId != null) {
-      await PlayerSettings.setBookSkipOutroSeconds(itemId, seconds);
-      if (mounted) setState(() => _hasBookOverride = true);
-      PlayerSettings.notifySettingsChanged();
-    } else {
-      await PlayerSettings.setSkipOutroSeconds(seconds);
-    }
+    await PlayerSettings.setSkipOutroSeconds(seconds);
+    await _clearLegacyOverride();
   }
 
   Future<void> _setEnabled(bool value) async {
@@ -731,19 +724,6 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
     await PlayerSettings.setSkipIntroOutroEnabled(value);
   }
 
-  Future<void> _resetToDefault() async {
-    final itemId = widget.itemId;
-    if (itemId != null) await PlayerSettings.clearBookSkipOverrides(itemId);
-    final intro = await PlayerSettings.getSkipIntroSeconds();
-    final outro = await PlayerSettings.getSkipOutroSeconds();
-    if (!mounted) return;
-    setState(() {
-      _intro = intro.clamp(0.0, 120.0);
-      _outro = outro.clamp(0.0, 120.0);
-      _hasBookOverride = false;
-    });
-  }
-
   Widget _sliderRow({
     required String label,
     required double value,
@@ -752,6 +732,10 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
     required ValueChanged<double> onCommit,
   }) {
     final tt = Theme.of(context).textTheme;
+    // secondsValue was missing from app_zh.arb upstream, so Chinese fell back
+    // to "{n}s"; the translation is added alongside this feature.
+    final secondsLabel =
+        AppLocalizations.of(context)!.secondsValue(value.round().toString());
     return Opacity(
       opacity: _enabled ? 1.0 : 0.4,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -760,14 +744,14 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
           child: Row(children: [
             Expanded(child: Text(label,
               style: tt.bodyMedium?.copyWith(color: cs.onSurface.withValues(alpha: 0.75)))),
-            Text('${value.round()}s',
+            Text(secondsLabel,
               style: tt.bodyMedium?.copyWith(color: widget.accent, fontWeight: FontWeight.w600)),
           ]),
         ),
         AbsorbSlider(
           value: value, min: 0, max: 120, divisions: 120,
           activeColor: widget.accent,
-          label: '${value.round()}s',
+          label: secondsLabel,
           onChanged: _enabled ? onChanged : null,
           onChangeEnd: _enabled ? onCommit : null,
         ),
@@ -818,15 +802,6 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
         _sliderRow(label: l.skipOutroLength, value: _outro, cs: cs,
           onChanged: (v) => setState(() => _outro = v.roundToDouble()),
           onCommit: (v) => _saveOutro(v.roundToDouble())),
-        if (widget.itemId != null && _hasBookOverride)
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: _resetToDefault,
-              child: Text(l.resetToDefault,
-                style: TextStyle(color: widget.accent, fontSize: 13)),
-            ),
-          ),
       ]),
     );
   }

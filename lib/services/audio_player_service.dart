@@ -1566,14 +1566,21 @@ class AudioPlayerService extends ChangeNotifier {
   // Values come from PlayerSettings.getEffectiveSkipIntro/OutroSeconds, which
   // return 0 when the feature is off or the book has no override.
   //
-  // The outro length is cached here because the position stream fires several
-  // times a second and must never await SharedPreferences. The intro length is
-  // read on demand instead - it is only needed once per track load.
+  // Both lengths are cached here because the position stream fires several
+  // times a second and must never await SharedPreferences.
   double _outroSkipSec = 0;
-  // Guards against firing the outro jump more than once per track: the position
+  double _introSkipSec = 0;
+  // Guards against firing a jump more than once per chapter: the position
   // stream keeps emitting while the seek is still in flight, and a second jump
-  // would skip a whole extra track.
+  // would swallow a whole extra chapter.
   bool _outroSkipFired = false;
+  bool _introSkipFired = false;
+  // Start of the chapter the guards above belong to. A change here is what
+  // clears them, rather than a change of audio track: a single-file book has
+  // exactly one track no matter how many chapters it contains, so keying the
+  // reset off the track index would trim the first chapter and then silently
+  // stop trimming for the rest of the book.
+  double _skipSegmentStart = -1;
   // ── Stream error retry tracking ──
   int _streamRetryCount = 0;
   static const _maxStreamRetries = 3;
@@ -1631,7 +1638,7 @@ class AudioPlayerService extends ChangeNotifier {
 
   void _onSettingsChanged() {
     // Re-arm the intro/outro trimmer when its settings are edited mid-book.
-    // _readyOutroSkip only runs on track load, so without this a listener who
+    // _readySkipWindows only runs on track load, so without this a listener who
     // flips the switch on while a single-file book is already playing sees
     // nothing happen until the book is restarted - which reads as a broken
     // switch. See _syncSkipIntroOutro.
@@ -2747,10 +2754,14 @@ class AudioPlayerService extends ChangeNotifier {
           if (clamped != _currentTrackIndex) {
             _lastIndexAdvanceTime = DateTime.now();
             _pendingTrackAdvanceRefresh = true;
-            // A new track gets its own outro allowance. Without this the flag
-            // set on the track we just left would suppress every later skip,
-            // and only the first track of a book would ever get trimmed.
+            // A new track gets its own trim allowance. Without this the flags
+            // set on the chapter we just left would suppress every later skip,
+            // and only the first chapter of a book would ever get trimmed.
+            // The position stream also resets on chapter changes (_skipSegmentStart),
+            // which is what covers a single-file book; this covers the case
+            // where the track advances while the stream is between events.
             _outroSkipFired = false;
+            _introSkipFired = false;
             debugPrint(
               '[Player] Track index advance: $_currentTrackIndex -> $clamped',
             );
@@ -3924,9 +3935,13 @@ class AudioPlayerService extends ChangeNotifier {
     return newPos;
   }
 
-  /// Skip-intro (setting): when a track or session starts inside the intro
-  /// window, jump past it instead of making the listener sit through the same
-  /// opening again on every track.
+  /// Load-time half of the intro trimmer: when a book opens inside the intro
+  /// window, jump past it before the audio starts, so the opening is never
+  /// heard at all.
+  ///
+  /// The position stream handles every *later* chapter (see the trimmer block
+  /// there); this exists only to spare the very first start the fraction of a
+  /// second of audio that a stream-triggered seek would arrive too late for.
   ///
   /// Applied AFTER _sessionStartRewound so the session-start rewind cannot drag
   /// the position back into the intro we just skipped. It deliberately does NOT
@@ -3942,6 +3957,8 @@ class AudioPlayerService extends ChangeNotifier {
     // "play from here"), so honour it rather than second-guessing the user.
     if (forceStartTime) return startTime;
     final introSec = await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
+    // Keep the stream's cache honest even on the paths that return early.
+    _introSkipSec = introSec;
     if (introSec <= 0 || startTime >= introSec) return startTime;
     _logEvent(
       PlaybackEventType.seek,
@@ -3955,47 +3972,73 @@ class AudioPlayerService extends ChangeNotifier {
     return introSec;
   }
 
-  /// Caches the outro length for [itemId] and clears the per-track fired guard.
-  /// Call alongside [_applyIntroSkip] on every track load, before playback
-  /// starts, so the position stream can consult it without touching prefs.
-  Future<void> _readyOutroSkip(String? itemId) async {
+  /// Caches both trim lengths and clears the per-chapter guards. Called on
+  /// every track load, before playback starts, so the position stream can
+  /// consult the values without touching SharedPreferences.
+  Future<void> _readySkipWindows(String? itemId) async {
     _outroSkipFired = false;
+    _introSkipFired = false;
+    _skipSegmentStart = -1;
+    _introSkipSec = await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
     _outroSkipSec = await PlayerSettings.getEffectiveSkipOutroSeconds(itemId);
   }
 
-  /// Live counterpart of [_readyOutroSkip], for when the trimmer is edited
+  /// The unit that intro/outro trimming treats as "one chapter".
+  ///
+  /// Two boundary sets exist and neither is reliably the right one:
+  /// audio tracks (a downloaded 听书 set is normally one file per chapter) and
+  /// embedded chapter marks (a bundled M4B is one file holding many chapters).
+  /// Whichever is *finer* is the one the publisher meant, so that is what wins:
+  /// file-per-chapter books get per-file trimming, and a single-file book with
+  /// marks still gets per-chapter trimming instead of one trim for the whole
+  /// book. Falls back to the whole book when neither is available, which is the
+  /// honest answer - such a book has exactly one intro and one outro.
+  ({double start, double end}) _skipSegment(double posSec) {
+    final idx = _currentTrackIndex;
+    final idxInRange = _trackStartOffsets.length >= 2 &&
+        idx >= 0 &&
+        idx <= _trackStartOffsets.length - 2;
+    final ({double start, double end})? track = idxInRange
+        ? (start: _trackStartOffsets[idx], end: _trackStartOffsets[idx + 1])
+        : null;
+    ({double start, double end})? chapter;
+    // A lone chapter entry means the server synthesised "the whole book" as one
+    // chapter, which carries no per-chapter information at all.
+    if (_chapters.length > 1) {
+      for (final raw in _chapters) {
+        if (raw is! Map) continue;
+        final start = (raw['start'] as num?)?.toDouble();
+        final end = (raw['end'] as num?)?.toDouble();
+        if (start == null || end == null || end <= start) continue;
+        if (posSec >= start && posSec < end) {
+          chapter = (start: start, end: end);
+          break;
+        }
+      }
+    }
+    if (track != null && chapter != null) {
+      final trackLen = track.end - track.start;
+      final chapterLen = chapter.end - chapter.start;
+      return chapterLen < trackLen ? chapter : track;
+    }
+    return chapter ?? track ?? (start: 0, end: _totalDuration);
+  }
+
+  /// Live counterpart of [_readySkipWindows], for when the trimmer is edited
   /// while a book is already loaded (the card sheet and Settings both write to
   /// [PlayerSettings], and prefs changes land here through
   /// [_onSettingsChanged]).
   ///
-  /// Deliberately does NOT clear [_outroSkipFired]: a save must not re-arm a
-  /// skip that has already run for the track in flight, or dragging the slider
-  /// near the end of a chapter would chain-jump through the rest of the book.
-  ///
-  /// Also nudges past an intro the listener is still sitting inside — turning
-  /// the switch on 5 seconds into a book and watching nothing happen is the
-  /// single most confusing possible outcome.
+  /// Deliberately does NOT clear the fired guards: a save must not re-arm a
+  /// skip that has already run for the chapter in flight, or dragging the
+  /// slider near the end of a chapter would chain-jump through the rest of the
+  /// book. Turning the feature on mid-chapter still takes effect immediately,
+  /// because the guard for that chapter is still false - nothing had fired.
   Future<void> _syncSkipIntroOutro() async {
     final itemId = _currentItemId;
     if (itemId == null) return;
+    _introSkipSec = await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
     _outroSkipSec = await PlayerSettings.getEffectiveSkipOutroSeconds(itemId);
-    if (!(_player?.playing ?? false)) return;
-    final introSec =
-        await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
-    if (introSec <= 0) return;
-    // Only track 0 owns the book's opening credits.
-    if (_currentTrackIndex != 0 || _trackStartOffsets.isEmpty) return;
-    final posSec = _player!.position.inMilliseconds / 1000.0;
-    if (posSec >= introSec) return;
-    _logEvent(
-      PlaybackEventType.seek,
-      detail: 'skip intro ${introSec.toStringAsFixed(1)}s (applied live)',
-    );
-    debugPrint(
-      '[Player] Skip intro ${introSec.toStringAsFixed(1)}s applied live — '
-      'was at ${posSec.toStringAsFixed(1)}s',
-    );
-    await _player!.seek(Duration(milliseconds: (introSec * 1000).round()));
   }
 
   // A finished download waiting for a quiet moment to take over from the
@@ -4474,7 +4517,7 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         itemId: speedKey,
       );
-      await _readyOutroSkip(speedKey);
+      await _readySkipWindows(speedKey);
       if (startTime > 0) {
         await _seekAbsolute(startTime);
       }
@@ -4718,7 +4761,7 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         itemId: itemId,
       );
-      await _readyOutroSkip(itemId);
+      await _readySkipWindows(itemId);
       if (startTime > 0) {
         await _seekForStart(startTime, playbackGeneration);
       }
@@ -5186,7 +5229,7 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         itemId: itemId,
       );
-      await _readyOutroSkip(itemId);
+      await _readySkipWindows(itemId);
       if (startTime > 0) {
         await _seekForStart(startTime, gen);
       }
@@ -6041,26 +6084,54 @@ class AudioPlayerService extends ChangeNotifier {
 
         _maybePreloadNextBook();
 
-        // ─── Skip outro (setting) ─────────────────────────────────────────
-        // Fires once per track when the remaining audio *inside the current
-        // track* drops to the configured outro length, so every track of a
-        // serialised book gets its tail trimmed - not just the one at the end
-        // of the book. Measured against the track's own end offset rather than
-        // _totalDuration for exactly that reason.
+        // ─── Skip intro / outro (setting) ──────────────────────────────────
+        // Driven from the position stream, not from track load, so that
+        // *every* chapter gets trimmed: the one the book opened on, the ones
+        // the player advances into by itself, and the one the listener resumed
+        // into. Chapter boundaries come from _skipSegment, which prefers audio
+        // tracks and falls back to embedded chapter marks for a single-file
+        // book.
         //
-        // _outroSkipFired guards against a second jump while the seek is still
-        // in flight - the stream keeps emitting, and a re-fire would swallow a
-        // whole extra track.
-        if (_outroSkipSec > 0 &&
-            !_outroSkipFired &&
+        // The guards (_introSkipFired / _outroSkipFired) are per chapter and
+        // matter: the stream keeps emitting while a seek is still in flight,
+        // and a re-fire would swallow a whole extra chapter.
+        if ((_introSkipSec > 0 || _outroSkipSec > 0) &&
             _totalDuration > 0 &&
-            _trackStartOffsets.length >= 2 &&
             (_player?.playing ?? false)) {
-          final idx = _currentTrackIndex;
-          final lastIdx = _trackStartOffsets.length - 2;
-          if (idx >= 0 && idx <= lastIdx) {
-            final trackEnd = _trackStartOffsets[idx + 1];
-            final remaining = trackEnd - posSec;
+          final seg = _skipSegment(posSec);
+          if (seg.start != _skipSegmentStart) {
+            // Entered a new chapter: give it its own allowance, otherwise only
+            // the first chapter of the book would ever be trimmed.
+            _skipSegmentStart = seg.start;
+            _introSkipFired = false;
+            _outroSkipFired = false;
+          }
+          final segLen = seg.end - seg.start;
+          // A chapter barely longer than the trim windows would have its whole
+          // body eaten by a single jump, so require room for both ends of the
+          // chapter to survive before trimming either of them.
+          if (segLen > _introSkipSec * 2) {
+            final intoSeg = posSec - seg.start;
+            if (_introSkipSec > 0 && !_introSkipFired && intoSeg >= 0 &&
+                intoSeg < _introSkipSec) {
+              _introSkipFired = true;
+              _logEvent(
+                PlaybackEventType.seek,
+                detail: 'skip intro ${_introSkipSec.toStringAsFixed(1)}s',
+              );
+              debugPrint(
+                '[Player] Skip intro ${_introSkipSec.toStringAsFixed(1)}s — '
+                'was ${intoSeg.toStringAsFixed(1)}s into a '
+                '${segLen.toStringAsFixed(1)}s chapter',
+              );
+              await _seekAbsolute(seg.start + _introSkipSec);
+              return;
+            }
+          }
+          if (segLen > _outroSkipSec * 2 &&
+              _outroSkipSec > 0 &&
+              !_outroSkipFired) {
+            final remaining = seg.end - posSec;
             if (remaining > 0 && remaining <= _outroSkipSec) {
               _outroSkipFired = true;
               _logEvent(
@@ -6069,16 +6140,15 @@ class AudioPlayerService extends ChangeNotifier {
               );
               debugPrint(
                 '[Player] Skip outro ${_outroSkipSec.toStringAsFixed(1)}s — '
-                'remaining ${remaining.toStringAsFixed(1)}s on track '
-                '$idx of $lastIdx',
+                'remaining ${remaining.toStringAsFixed(1)}s of a '
+                '${segLen.toStringAsFixed(1)}s chapter',
               );
-              // _trackStartOffsets is [0, dur0, dur0+dur1, ...], so the entry
-              // after the current track IS that track's end. Going through
-              // _seekAbsolute reuses the existing multi-track seek path (which
-              // sets _currentTrackIndex before seeking). For the last track the
-              // offset equals the book total, so this lands on the end and the
-              // existing completion path takes over.
-              await _seekAbsolute(_trackStartOffsets[idx + 1]);
+              // Seeking to the end of the chapter (rather than forward by the
+              // outro length) reuses the existing advance path: _seekAbsolute
+              // sets _currentTrackIndex before seeking, and for the last
+              // chapter the segment end equals the book total, so the existing
+              // completion path takes over.
+              await _seekAbsolute(seg.end);
               return;
             }
           }
