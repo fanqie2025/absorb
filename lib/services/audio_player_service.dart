@@ -6007,11 +6007,9 @@ class AudioPlayerService extends ChangeNotifier {
         // of the book. Measured against the track's own end offset rather than
         // _totalDuration for exactly that reason.
         //
-        // On the final track there is nothing to advance to, so seek to the end
-        // instead and let the existing completion path (plus any queue
-        // auto-advance) take over. _outroSkipFired guards against a second jump
-        // while the seek is still in flight - the stream keeps emitting, and a
-        // re-fire would swallow a whole extra track.
+        // _outroSkipFired guards against a second jump while the seek is still
+        // in flight - the stream keeps emitting, and a re-fire would swallow a
+        // whole extra track.
         if (_outroSkipSec > 0 &&
             !_outroSkipFired &&
             _totalDuration > 0 &&
@@ -6033,11 +6031,13 @@ class AudioPlayerService extends ChangeNotifier {
                 'remaining ${remaining.toStringAsFixed(1)}s on track '
                 '$idx of $lastIdx',
               );
-              if (idx < lastIdx) {
-                await _player!.seekToNext();
-              } else {
-                await _seekAbsolute(_totalDuration);
-              }
+              // _trackStartOffsets is [0, dur0, dur0+dur1, ...], so the entry
+              // after the current track IS that track's end. Going through
+              // _seekAbsolute reuses the existing multi-track seek path (which
+              // sets _currentTrackIndex before seeking). For the last track the
+              // offset equals the book total, so this lands on the end and the
+              // existing completion path takes over.
+              await _seekAbsolute(_trackStartOffsets[idx + 1]);
               return;
             }
           }
