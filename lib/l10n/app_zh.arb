@@ -1541,5 +1541,9 @@
   "autoDownloadOnWifi": "Wi-Fi 下自动下载",
   "autoDownloadOnWifiInfoTitle": "Wi-Fi 下自动下载",
   "autoDownloadOnWifiOnSubtitle": "在 Wi-Fi 下开始流式播放时，书籍将在后台下载",
-  "saved": "已保存"
+  "saved": "已保存",
+  "skipIntroOutro": "跳过片头片尾",
+  "skipIntroOutroOnSubtitle": "片头 {intro} 秒 · 片尾 {outro} 秒",
+  "skipIntroLength": "片头时长",
+  "skipOutroLength": "片尾时长"
 }

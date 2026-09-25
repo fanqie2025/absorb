@@ -1363,4 +1363,69 @@ class PlayerSettings {
     }
     return getSleepRewindSeconds();
   }
+
+  // ── Skip intro / outro ──
+  //
+  // Fixed-length intros and outros repeated on every track of an album: the one
+  // thing a serialised audiobook needs the player to handle on its behalf.
+  // Both durations follow the per-book override pattern used by sleep rewinding
+  // above - a value stored for the book wins, otherwise the global default.
+  //
+  // The master switch is enforced inside the getEffective* methods rather than
+  // at the call sites: when the feature is off they return 0, so every caller
+  // can treat "0" as "nothing to do" without loading the flag itself.
+
+  static Future<bool> getSkipIntroOutroEnabled() =>
+      _get('skipIntroOutro_enabled', false);
+
+  static Future<void> setSkipIntroOutroEnabled(bool value) =>
+      _set('skipIntroOutro_enabled', value, notify: true);
+
+  static Future<double> getSkipIntroSeconds() => _get('skipIntro_seconds', 0.0);
+
+  static Future<void> setSkipIntroSeconds(double seconds) =>
+      _set('skipIntro_seconds', seconds, notify: true);
+
+  static Future<double> getSkipOutroSeconds() => _get('skipOutro_seconds', 0.0);
+
+  static Future<void> setSkipOutroSeconds(double seconds) =>
+      _set('skipOutro_seconds', seconds, notify: true);
+
+  static Future<double?> getBookSkipIntroSeconds(String itemId) =>
+      ScopedPrefs.getDouble('skipIntro_$itemId');
+
+  static Future<void> setBookSkipIntroSeconds(String itemId, double seconds) =>
+      _set('skipIntro_$itemId', seconds);
+
+  static Future<double?> getBookSkipOutroSeconds(String itemId) =>
+      ScopedPrefs.getDouble('skipOutro_$itemId');
+
+  static Future<void> setBookSkipOutroSeconds(String itemId, double seconds) =>
+      _set('skipOutro_$itemId', seconds);
+
+  /// Intro seconds to skip for [itemId], or 0 when the feature is off.
+  /// Never returns a negative value.
+  static Future<double> getEffectiveSkipIntroSeconds(String? itemId) async {
+    if (!await getSkipIntroOutroEnabled()) return 0.0;
+    double seconds;
+    final book = itemId == null ? null : await getBookSkipIntroSeconds(itemId);
+    seconds = book ?? await getSkipIntroSeconds();
+    return seconds < 0 ? 0.0 : seconds;
+  }
+
+  /// Outro counterpart of [getEffectiveSkipIntroSeconds].
+  static Future<double> getEffectiveSkipOutroSeconds(String? itemId) async {
+    if (!await getSkipIntroOutroEnabled()) return 0.0;
+    double seconds;
+    final book = itemId == null ? null : await getBookSkipOutroSeconds(itemId);
+    seconds = book ?? await getSkipOutroSeconds();
+    return seconds < 0 ? 0.0 : seconds;
+  }
+
+  /// Drops the per-book overrides so [itemId] falls back to the global values.
+  static Future<void> clearBookSkipOverrides(String itemId) async {
+    await ScopedPrefs.remove('skipIntro_$itemId');
+    await ScopedPrefs.remove('skipOutro_$itemId');
+    _notify();
+  }
 }

@@ -1561,6 +1561,19 @@ class AudioPlayerService extends ChangeNotifier {
 
   /// Last known position in seconds — used to detect end→0 position jumps.
   double _lastKnownPositionSec = 0;
+
+  // ── Skip intro / outro ──
+  // Values come from PlayerSettings.getEffectiveSkipIntro/OutroSeconds, which
+  // return 0 when the feature is off or the book has no override.
+  //
+  // The outro length is cached here because the position stream fires several
+  // times a second and must never await SharedPreferences. The intro length is
+  // read on demand instead - it is only needed once per track load.
+  double _outroSkipSec = 0;
+  // Guards against firing the outro jump more than once per track: the position
+  // stream keeps emitting while the seek is still in flight, and a second jump
+  // would skip a whole extra track.
+  bool _outroSkipFired = false;
   // ── Stream error retry tracking ──
   int _streamRetryCount = 0;
   static const _maxStreamRetries = 3;
@@ -2728,6 +2741,10 @@ class AudioPlayerService extends ChangeNotifier {
           if (clamped != _currentTrackIndex) {
             _lastIndexAdvanceTime = DateTime.now();
             _pendingTrackAdvanceRefresh = true;
+            // A new track gets its own outro allowance. Without this the flag
+            // set on the track we just left would suppress every later skip,
+            // and only the first track of a book would ever get trimmed.
+            _outroSkipFired = false;
             debugPrint(
               '[Player] Track index advance: $_currentTrackIndex -> $clamped',
             );
@@ -3901,6 +3918,45 @@ class AudioPlayerService extends ChangeNotifier {
     return newPos;
   }
 
+  /// Skip-intro (setting): when a track or session starts inside the intro
+  /// window, jump past it instead of making the listener sit through the same
+  /// opening again on every track.
+  ///
+  /// Applied AFTER _sessionStartRewound so the session-start rewind cannot drag
+  /// the position back into the intro we just skipped. It deliberately does NOT
+  /// fire when the start position is already past the intro: resuming a book at
+  /// 12:30 must never jump forward to 00:15 and silently eat the listener's
+  /// place. Returns [startTime] unchanged in every case where nothing is owed.
+  Future<double> _applyIntroSkip(
+    double startTime, {
+    required bool forceStartTime,
+    required String? itemId,
+  }) async {
+    // forceStartTime means the caller pinned an exact position (explicit seek,
+    // "play from here"), so honour it rather than second-guessing the user.
+    if (forceStartTime) return startTime;
+    final introSec = await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
+    if (introSec <= 0 || startTime >= introSec) return startTime;
+    _logEvent(
+      PlaybackEventType.seek,
+      detail: 'skip intro ${introSec.toStringAsFixed(1)}s',
+    );
+    debugPrint(
+      '[Player] Skip intro ${introSec.toStringAsFixed(1)}s — starting at '
+      '${introSec.toStringAsFixed(1)}s instead of '
+      '${startTime.toStringAsFixed(1)}s',
+    );
+    return introSec;
+  }
+
+  /// Caches the outro length for [itemId] and clears the per-track fired guard.
+  /// Call alongside [_applyIntroSkip] on every track load, before playback
+  /// starts, so the position stream can consult it without touching prefs.
+  Future<void> _readyOutroSkip(String? itemId) async {
+    _outroSkipFired = false;
+    _outroSkipSec = await PlayerSettings.getEffectiveSkipOutroSeconds(itemId);
+  }
+
   // A finished download waiting for a quiet moment to take over from the
   // stream: the progress key of the item, and the start it belongs to.
   String? _pendingLocalSwapKey;
@@ -4372,6 +4428,12 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         speed: speed,
       );
+      startTime = await _applyIntroSkip(
+        startTime,
+        forceStartTime: forceStartTime,
+        itemId: speedKey,
+      );
+      await _readyOutroSkip(speedKey);
       if (startTime > 0) {
         await _seekAbsolute(startTime);
       }
@@ -4610,6 +4672,12 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         speed: speed,
       );
+      startTime = await _applyIntroSkip(
+        startTime,
+        forceStartTime: forceStartTime,
+        itemId: itemId,
+      );
+      await _readyOutroSkip(itemId);
       if (startTime > 0) {
         await _seekForStart(startTime, playbackGeneration);
       }
@@ -5072,6 +5140,12 @@ class AudioPlayerService extends ChangeNotifier {
         forceStartTime: forceStartTime,
         speed: speed,
       );
+      startTime = await _applyIntroSkip(
+        startTime,
+        forceStartTime: forceStartTime,
+        itemId: itemId,
+      );
+      await _readyOutroSkip(itemId);
       if (startTime > 0) {
         await _seekForStart(startTime, gen);
       }
@@ -5925,6 +5999,49 @@ class AudioPlayerService extends ChangeNotifier {
         if (posSec > 0) _lastKnownPositionSec = posSec;
 
         _maybePreloadNextBook();
+
+        // ─── Skip outro (setting) ─────────────────────────────────────────
+        // Fires once per track when the remaining audio *inside the current
+        // track* drops to the configured outro length, so every track of a
+        // serialised book gets its tail trimmed - not just the one at the end
+        // of the book. Measured against the track's own end offset rather than
+        // _totalDuration for exactly that reason.
+        //
+        // On the final track there is nothing to advance to, so seek to the end
+        // instead and let the existing completion path (plus any queue
+        // auto-advance) take over. _outroSkipFired guards against a second jump
+        // while the seek is still in flight - the stream keeps emitting, and a
+        // re-fire would swallow a whole extra track.
+        if (_outroSkipSec > 0 &&
+            !_outroSkipFired &&
+            _totalDuration > 0 &&
+            _trackStartOffsets.length >= 2 &&
+            (_player?.playing ?? false)) {
+          final idx = _currentTrackIndex;
+          final lastIdx = _trackStartOffsets.length - 2;
+          if (idx >= 0 && idx <= lastIdx) {
+            final trackEnd = _trackStartOffsets[idx + 1];
+            final remaining = trackEnd - posSec;
+            if (remaining > 0 && remaining <= _outroSkipSec) {
+              _outroSkipFired = true;
+              _logEvent(
+                PlaybackEventType.seek,
+                detail: 'skip outro ${_outroSkipSec.toStringAsFixed(1)}s',
+              );
+              debugPrint(
+                '[Player] Skip outro ${_outroSkipSec.toStringAsFixed(1)}s — '
+                'remaining ${remaining.toStringAsFixed(1)}s on track '
+                '$idx of $lastIdx',
+              );
+              if (idx < lastIdx) {
+                await _player!.seekToNext();
+              } else {
+                await _seekAbsolute(_totalDuration);
+              }
+              return;
+            }
+          }
+        }
 
         // On iOS in background, fire the cross-book transition just before the
         // current item ends. The native handover swaps the player item in one

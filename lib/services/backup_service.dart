@@ -145,6 +145,13 @@ class BackupService {
       'sessionStartRewind': rewind.sessionStartRewind,
     };
 
+    // Skip intro/outro (scoped)
+    final skipIntroOutro = <String, dynamic>{
+      'enabled': await PlayerSettings.getSkipIntroOutroEnabled(),
+      'intro': await PlayerSettings.getSkipIntroSeconds(),
+      'outro': await PlayerSettings.getSkipOutroSeconds(),
+    };
+
     // AutoSleep (scoped)
     final sleep = await AutoSleepSettings.load();
     final autoSleep = <String, dynamic>{
@@ -405,6 +412,7 @@ class BackupService {
       'appVersion': pkgInfo.version,
       'settings': settings,
       'autoRewind': autoRewind,
+      'skipIntroOutro': skipIntroOutro,
       'autoSleep': autoSleep,
       'equalizer': equalizer,
       'bookSpeeds': bookSpeeds,
@@ -678,6 +686,23 @@ class BackupService {
         chapterBarrier: r['chapterBarrier'] as bool? ?? false,
         sessionStartRewind: r['sessionStartRewind'] as bool? ?? false,
       ).save();
+    }
+
+    // Skip intro/outro (scoped) — restore before AutoSleep so a failed later
+    // section still leaves this one applied.
+    final sio = data['skipIntroOutro'] as Map<String, dynamic>?;
+    if (sio != null) {
+      if (sio['enabled'] != null) {
+        await PlayerSettings.setSkipIntroOutroEnabled(sio['enabled'] as bool);
+      }
+      if (sio['intro'] != null) {
+        await PlayerSettings.setSkipIntroSeconds(
+            (sio['intro'] as num).toDouble());
+      }
+      if (sio['outro'] != null) {
+        await PlayerSettings.setSkipOutroSeconds(
+            (sio['outro'] as num).toDouble());
+      }
     }
 
     // AutoSleep (scoped via save())

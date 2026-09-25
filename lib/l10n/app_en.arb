@@ -5020,5 +5020,19 @@
   "findInAudiobookAfterLabel": "When the spot is found",
   "findInAudiobookStay": "Keep reading",
   "findInAudiobookGoPlayer": "Open the player",
-  "findInAudiobookPlaying": "Playing this passage in the audiobook"
+  "findInAudiobookPlaying": "Playing this passage in the audiobook",
+  "skipIntroOutro": "Skip intro & outro",
+  "skipIntroOutroOnSubtitle": "Intro {intro}s · outro {outro}s",
+  "@skipIntroOutroOnSubtitle": {
+    "placeholders": {
+      "intro": {
+        "type": "String"
+      },
+      "outro": {
+        "type": "String"
+      }
+    }
+  },
+  "skipIntroLength": "Intro length",
+  "skipOutroLength": "Outro length"
 }
