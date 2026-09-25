@@ -639,6 +639,199 @@ class _CardSpeedButtonInlineState extends State<CardSpeedButtonInline> {
   }
 }
 
+// ─── SKIP INTRO / OUTRO SHEET ────────────────────────────────
+
+/// Intro/outro trimmer for the book currently on the card.
+///
+/// Lives here rather than only in Settings → Playback because the decision to
+/// trim is always made while listening, and hunting through Settings for it
+/// after the opening credits have already played is useless.
+///
+/// Reads and writes [PlayerSettings] directly instead of going through
+/// [AudioPlayerService]: the intent is "remember this for this book", not
+/// "seek right now". The player picks the values up on the next track
+/// transition, and because it listens to [PlayerSettings.settingsChanged] the
+/// card button behind this sheet refreshes as soon as anything is saved.
+///
+/// Slider changes are saved as *per-book* overrides when [itemId] is known, so
+/// tuning one serialised audiobook does not silently change every other book.
+/// The master on/off switch stays global — it is the one thing a user expects
+/// to apply everywhere.
+class CardSkipSheet extends StatefulWidget {
+  final Color accent;
+  final String? itemId;
+  const CardSkipSheet({super.key, required this.accent, this.itemId});
+  @override State<CardSkipSheet> createState() => _CardSkipSheetState();
+}
+
+class _CardSkipSheetState extends State<CardSkipSheet> {
+  /// Used when the switch is turned on with nothing configured yet. Without
+  /// this the slider pair sits at 0 and "enabled but nothing happens" reads as
+  /// a broken feature rather than an unset one.
+  static const double _seedSeconds = 15.0;
+
+  bool _enabled = false;
+  double _intro = _seedSeconds;
+  double _outro = _seedSeconds;
+  bool _loaded = false;
+  bool _hasBookOverride = false;
+
+  @override void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    final itemId = widget.itemId;
+    final enabled = await PlayerSettings.getSkipIntroOutroEnabled();
+    final bookIntro = itemId == null
+        ? null : await PlayerSettings.getBookSkipIntroSeconds(itemId);
+    final bookOutro = itemId == null
+        ? null : await PlayerSettings.getBookSkipOutroSeconds(itemId);
+    final intro = bookIntro ?? await PlayerSettings.getSkipIntroSeconds();
+    final outro = bookOutro ?? await PlayerSettings.getSkipOutroSeconds();
+    if (!mounted) return;
+    setState(() {
+      _enabled = enabled;
+      _intro = intro.clamp(0.0, 120.0);
+      _outro = outro.clamp(0.0, 120.0);
+      _hasBookOverride = bookIntro != null || bookOutro != null;
+      _loaded = true;
+    });
+  }
+
+  Future<void> _saveIntro(double seconds) async {
+    final itemId = widget.itemId;
+    if (itemId != null) {
+      await PlayerSettings.setBookSkipIntroSeconds(itemId, seconds);
+      if (mounted) setState(() => _hasBookOverride = true);
+      PlayerSettings.notifySettingsChanged();
+    } else {
+      await PlayerSettings.setSkipIntroSeconds(seconds);
+    }
+  }
+
+  Future<void> _saveOutro(double seconds) async {
+    final itemId = widget.itemId;
+    if (itemId != null) {
+      await PlayerSettings.setBookSkipOutroSeconds(itemId, seconds);
+      if (mounted) setState(() => _hasBookOverride = true);
+      PlayerSettings.notifySettingsChanged();
+    } else {
+      await PlayerSettings.setSkipOutroSeconds(seconds);
+    }
+  }
+
+  Future<void> _setEnabled(bool value) async {
+    var intro = _intro;
+    var outro = _outro;
+    if (value && intro <= 0 && outro <= 0) {
+      intro = outro = _seedSeconds;
+      await _saveIntro(intro);
+      await _saveOutro(outro);
+    }
+    if (mounted) setState(() { _enabled = value; _intro = intro; _outro = outro; });
+    await PlayerSettings.setSkipIntroOutroEnabled(value);
+  }
+
+  Future<void> _resetToDefault() async {
+    final itemId = widget.itemId;
+    if (itemId != null) await PlayerSettings.clearBookSkipOverrides(itemId);
+    final intro = await PlayerSettings.getSkipIntroSeconds();
+    final outro = await PlayerSettings.getSkipOutroSeconds();
+    if (!mounted) return;
+    setState(() {
+      _intro = intro.clamp(0.0, 120.0);
+      _outro = outro.clamp(0.0, 120.0);
+      _hasBookOverride = false;
+    });
+  }
+
+  Widget _sliderRow({
+    required String label,
+    required double value,
+    required ColorScheme cs,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onCommit,
+  }) {
+    final tt = Theme.of(context).textTheme;
+    return Opacity(
+      opacity: _enabled ? 1.0 : 0.4,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(children: [
+            Expanded(child: Text(label,
+              style: tt.bodyMedium?.copyWith(color: cs.onSurface.withValues(alpha: 0.75)))),
+            Text('${value.round()}s',
+              style: tt.bodyMedium?.copyWith(color: widget.accent, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+        AbsorbSlider(
+          value: value, min: 0, max: 120, divisions: 120,
+          activeColor: widget.accent,
+          label: '${value.round()}s',
+          onChanged: _enabled ? onChanged : null,
+          onChangeEnd: _enabled ? onCommit : null,
+        ),
+      ]),
+    );
+  }
+
+  @override Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    final l = AppLocalizations.of(context)!;
+    final navBarPad = MediaQuery.of(context).viewPadding.bottom;
+    return Container(
+      padding: EdgeInsets.fromLTRB(24, 16, 24, 24 + navBarPad),
+      decoration: BoxDecoration(
+        color: Theme.of(context).bottomSheetTheme.backgroundColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: widget.accent.withValues(alpha: 0.2), width: 1)),
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Center(child: Container(width: 40, height: 4,
+          decoration: BoxDecoration(color: cs.onSurface.withValues(alpha: 0.24), borderRadius: BorderRadius.circular(2)))),
+        const SizedBox(height: 20),
+        Row(children: [
+          Icon(Icons.content_cut_rounded, size: 20, color: widget.accent),
+          const SizedBox(width: 10),
+          Expanded(child: Text(l.skipIntroOutro,
+            style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+          Switch(
+            value: _enabled,
+            activeThumbColor: widget.accent,
+            onChanged: _loaded ? _setEnabled : null,
+          ),
+        ]),
+        Center(child: Text(
+          _enabled
+              ? l.skipIntroOutroOnSubtitle(
+                  _intro.round().toString(), _outro.round().toString())
+              : l.autoRewindOffSubtitle,
+          textAlign: TextAlign.center,
+          style: tt.bodySmall?.copyWith(color: cs.onSurface.withValues(alpha: 0.5)),
+        )),
+        const SizedBox(height: 18),
+        _sliderRow(label: l.skipIntroLength, value: _intro, cs: cs,
+          onChanged: (v) => setState(() => _intro = v.roundToDouble()),
+          onCommit: (v) => _saveIntro(v.roundToDouble())),
+        const SizedBox(height: 8),
+        _sliderRow(label: l.skipOutroLength, value: _outro, cs: cs,
+          onChanged: (v) => setState(() => _outro = v.roundToDouble()),
+          onCommit: (v) => _saveOutro(v.roundToDouble())),
+        if (widget.itemId != null && _hasBookOverride)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _resetToDefault,
+              child: Text(l.resetToDefault,
+                style: TextStyle(color: widget.accent, fontSize: 13)),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
 // ─── SPEED SHEET ─────────────────────────────────────────────
 
 class CardSpeedSheet extends StatefulWidget {
@@ -1811,6 +2004,27 @@ class CardActionDelegate {
             );
           },
         );
+      case 'skipintrooutro':
+        // ListenableBuilder + FutureBuilder: the sheet that this opens writes
+        // straight to PlayerSettings, and the card behind it has to re-read the
+        // flag when the sheet closes, otherwise the button keeps showing the
+        // stale on/off state until something else triggers a rebuild.
+        return ListenableBuilder(
+          listenable: PlayerSettings.settingsChanged,
+          builder: (_, __) => FutureBuilder<bool>(
+            future: PlayerSettings.getSkipIntroOutroEnabled(),
+            builder: (_, snap) {
+              return CardWideButton(
+                icon: Icons.content_cut_rounded, label: l.skipIntroOutro,
+                accent: accent, isActive: true, alwaysEnabled: true,
+                highlighted: snap.data ?? false,
+                large: large, compact: compact, iconsOnly: iconsOnly,
+                onTap: () => showModalBottomSheet(context: context, backgroundColor: Colors.transparent, useSafeArea: true,
+                  builder: (_) => CardSkipSheet(accent: accent, itemId: itemId)),
+              );
+            },
+          ),
+        );
       case 'cast':
         return ListenableBuilder(
           listenable: ChromecastService(),
@@ -1942,6 +2156,16 @@ class CardActionDelegate {
           onTap: () {
             Navigator.pop(ctx);
             showSleepTimerSheet(context, accent);
+          },
+        );
+      case 'skipintrooutro':
+        return MoreMenuItem(
+          icon: Icons.content_cut_rounded, label: l.skipIntroOutro, accent: accent,
+          enabled: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            showModalBottomSheet(context: context, backgroundColor: Colors.transparent, useSafeArea: true,
+              builder: (_) => CardSkipSheet(accent: accent, itemId: itemId));
           },
         );
       case 'bookmarks':

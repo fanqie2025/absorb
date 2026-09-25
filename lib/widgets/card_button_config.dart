@@ -47,6 +47,8 @@ String localizedCardButtonLabel(AppLocalizations l, CardButtonDef def) {
       return l.findInEbook;
     case 'lyrics':
       return l.lyricsMode;
+    case 'skipintrooutro':
+      return l.skipIntroOutro;
   }
   return def.label;
 }
@@ -79,6 +81,7 @@ const _allCardButtons = [
   CardButtonDef('ebook', 'Read', Icons.menu_book_rounded),
   CardButtonDef('findinebook', 'Find position in ebook', Icons.manage_search_rounded),
   CardButtonDef('lyrics', 'Live transcript', Icons.subtitles_rounded),
+  CardButtonDef('skipintrooutro', 'Skip intro & outro', Icons.content_cut_rounded),
 ];
 
 /// Card buttons filtered for the current platform.

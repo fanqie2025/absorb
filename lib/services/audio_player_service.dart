@@ -1630,6 +1630,12 @@ class AudioPlayerService extends ChangeNotifier {
   double get currentChapterEnd => _currentChapterEnd;
 
   void _onSettingsChanged() {
+    // Re-arm the intro/outro trimmer when its settings are edited mid-book.
+    // _readyOutroSkip only runs on track load, so without this a listener who
+    // flips the switch on while a single-file book is already playing sees
+    // nothing happen until the book is restarted - which reads as a broken
+    // switch. See _syncSkipIntroOutro.
+    _syncSkipIntroOutro();
     PlayerSettings.getNotificationChapterProgress().then((v) {
       if (v == _notifChapterMode) return;
       _notifChapterMode = v;
@@ -3955,6 +3961,41 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> _readyOutroSkip(String? itemId) async {
     _outroSkipFired = false;
     _outroSkipSec = await PlayerSettings.getEffectiveSkipOutroSeconds(itemId);
+  }
+
+  /// Live counterpart of [_readyOutroSkip], for when the trimmer is edited
+  /// while a book is already loaded (the card sheet and Settings both write to
+  /// [PlayerSettings], and prefs changes land here through
+  /// [_onSettingsChanged]).
+  ///
+  /// Deliberately does NOT clear [_outroSkipFired]: a save must not re-arm a
+  /// skip that has already run for the track in flight, or dragging the slider
+  /// near the end of a chapter would chain-jump through the rest of the book.
+  ///
+  /// Also nudges past an intro the listener is still sitting inside — turning
+  /// the switch on 5 seconds into a book and watching nothing happen is the
+  /// single most confusing possible outcome.
+  Future<void> _syncSkipIntroOutro() async {
+    final itemId = _currentItemId;
+    if (itemId == null) return;
+    _outroSkipSec = await PlayerSettings.getEffectiveSkipOutroSeconds(itemId);
+    if (!(_player?.playing ?? false)) return;
+    final introSec =
+        await PlayerSettings.getEffectiveSkipIntroSeconds(itemId);
+    if (introSec <= 0) return;
+    // Only track 0 owns the book's opening credits.
+    if (_currentTrackIndex != 0 || _trackStartOffsets.isEmpty) return;
+    final posSec = _player!.position.inMilliseconds / 1000.0;
+    if (posSec >= introSec) return;
+    _logEvent(
+      PlaybackEventType.seek,
+      detail: 'skip intro ${introSec.toStringAsFixed(1)}s (applied live)',
+    );
+    debugPrint(
+      '[Player] Skip intro ${introSec.toStringAsFixed(1)}s applied live — '
+      'was at ${posSec.toStringAsFixed(1)}s',
+    );
+    await _player!.seek(Duration(milliseconds: (introSec * 1000).round()));
   }
 
   // A finished download waiting for a quiet moment to take over from the

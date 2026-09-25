@@ -1194,7 +1194,12 @@ class PlayerSettings {
 
   // ── Card button order ──
 
-  static const defaultButtonOrder = ['chapters', 'speed', 'sleep', 'bookmarks', 'details', 'ebook', 'findinebook', 'lyrics', 'equalizer', 'cast', 'airplay', 'history', 'remove', 'car', 'notes', 'download'];
+  // 'skipintrooutro' sits after the default four so it lands near the top of
+  // the card's More menu. It has to be listed here too, not only in
+  // allCardButtons: for a user who never saved a custom order,
+  // getCardButtonOrder() returns defaultButtonOrder filtered by known ids, so
+  // an id missing from this list would never show up at all.
+  static const defaultButtonOrder = ['chapters', 'speed', 'sleep', 'bookmarks', 'details', 'skipintrooutro', 'ebook', 'findinebook', 'lyrics', 'equalizer', 'cast', 'airplay', 'history', 'remove', 'car', 'notes', 'download'];
 
   static Future<List<String>> getCardButtonOrder() async {
     final stored = await ScopedPrefs.getStringList('card_button_order');
@@ -1381,12 +1386,14 @@ class PlayerSettings {
   static Future<void> setSkipIntroOutroEnabled(bool value) =>
       _set('skipIntroOutro_enabled', value, notify: true);
 
-  static Future<double> getSkipIntroSeconds() => _get('skipIntro_seconds', 0.0);
+  // Non-zero defaults on purpose: flipping the switch on has to do something
+  // immediately, otherwise "enabled but nothing happens" looks like a bug.
+  static Future<double> getSkipIntroSeconds() => _get('skipIntro_seconds', 15.0);
 
   static Future<void> setSkipIntroSeconds(double seconds) =>
       _set('skipIntro_seconds', seconds, notify: true);
 
-  static Future<double> getSkipOutroSeconds() => _get('skipOutro_seconds', 0.0);
+  static Future<double> getSkipOutroSeconds() => _get('skipOutro_seconds', 15.0);
 
   static Future<void> setSkipOutroSeconds(double seconds) =>
       _set('skipOutro_seconds', seconds, notify: true);

@@ -79,7 +79,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   AutoRewindSettings _rewindSettings = const AutoRewindSettings();
   bool _skipIntroOutroEnabled = false;
   double _skipIntroSeconds = 15.0;
-  double _skipOutroSeconds = 0.0;
+  double _skipOutroSeconds = 15.0;
   double _defaultSpeed = 1.0;
 
   void _setDefaultSpeed(double v) {
@@ -3000,7 +3000,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
                       value: _skipIntroOutroEnabled,
                       onChanged: _loaded
-                          ? (v) => _saveSkipIntroOutro(enabled: v)
+                          ? (v) => _saveSkipIntroOutro(
+                                enabled: v,
+                                // Turning the switch on while both windows sit
+                                // at zero would look like a dead toggle. Seed
+                                // them so the feature visibly does something.
+                                introSeconds: v &&
+                                        _skipIntroSeconds <= 0 &&
+                                        _skipOutroSeconds <= 0
+                                    ? 15.0
+                                    : null,
+                                outroSeconds: v &&
+                                        _skipIntroSeconds <= 0 &&
+                                        _skipOutroSeconds <= 0
+                                    ? 15.0
+                                    : null,
+                              )
                           : null,
                     ),
                     if (_skipIntroOutroEnabled) ...[

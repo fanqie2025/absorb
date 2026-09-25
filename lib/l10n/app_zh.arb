@@ -1545,5 +1545,7 @@
   "skipIntroOutro": "跳过片头片尾",
   "skipIntroOutroOnSubtitle": "片头 {intro} 秒 · 片尾 {outro} 秒",
   "skipIntroLength": "片头时长",
-  "skipOutroLength": "片尾时长"
+  "skipOutroLength": "片尾时长",
+  "secondsValue": "{seconds} 秒",
+  "settingsSearchHint": "搜索设置..."
 }
