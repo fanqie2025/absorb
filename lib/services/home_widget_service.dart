@@ -300,7 +300,8 @@ class HomeWidgetService {
       if (stashedItem != itemId) return;
       final stashedEpisode =
           await HomeWidget.getWidgetData<String>('np_episode_id');
-      if (stashedEpisode != episodeId) return;
+      // '' is the stored form of "no episode" (see updateNowPlaying).
+      if ((stashedEpisode ?? '') != (episodeId ?? '')) return;
       await HomeWidget.saveWidgetData<double>('np_position_s', 0.0);
       debugPrint('[WidgetDebug] Cleared stashed position for $itemId ep=$episodeId');
     } catch (e) {
