@@ -93,23 +93,14 @@ android {
         getByName("dev").java.srcDir("src/gms/kotlin")
     }
 
-    // R8 plus resource shrinking is by far the slowest part of a release
-    // build: ~22 minutes of a CI job that otherwise finishes in five, on a
-    // two-core runner. Shipping builds keep it on; the dev flavour exists only
-    // to be installed and poked at, so CI turns it off with
-    // ORG_GRADLE_PROJECT_absorbMinify=false and gets a build it can actually
-    // finish. Defaults to on, so nothing changes for a normal release.
-    val absorbMinify =
-        (project.findProperty("absorbMinify") as String?) != "false"
-
     buildTypes {
     debug {
         signingConfig = signingConfigs.getByName("release")
     }
     release {
         signingConfig = signingConfigs.getByName("release")
-        isMinifyEnabled = absorbMinify
-        isShrinkResources = absorbMinify
+        isMinifyEnabled = true
+        isShrinkResources = true
         proguardFiles(
             getDefaultProguardFile("proguard-android-optimize.txt"),
             "proguard-rules.pro"
@@ -180,6 +171,12 @@ dependencies {
         "com.google.android.gms:play-services-cast-framework:21.5.0",
         "com.google.android.gms:play-services-wearable:19.0.0",
         "org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0",
+        // Opens the watch app on the watch when the phone starts playing.
+        // Its result is a Guava ListenableFuture; Guava already ships in
+        // the app at runtime (same version), this only puts it on the
+        // compile classpath.
+        "androidx.wear:wear-remote-interactions:1.2.0",
+        "com.google.guava:guava:33.3.1-android",
     )
     gmsImpl.forEach {
         add("githubImplementation", it)
