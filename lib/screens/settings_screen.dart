@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
+import 'stats_screen.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -11,6 +11,8 @@ import '../providers/auth_provider.dart';
 import '../providers/library_provider.dart';
 import '../services/audio_player_service.dart';
 import '../services/download_service.dart';
+import '../services/android_auto_service.dart';
+import '../services/siri_service.dart';
 import '../services/episode_notification_service.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/user_account_service.dart';
@@ -22,9 +24,20 @@ import '../screens/app_shell.dart';
 import '../build_info.dart';
 import '../services/update_checker_service.dart';
 import '../services/audiobookshelf_update_service.dart';
+import '../widgets/adaptive_modal.dart';
 import '../widgets/update_dialog.dart';
 import '../widgets/nav_hold_options.dart';
+import '../widgets/now_playing_text_sheet.dart';
 import '../screens/admin_screen.dart';
+import '../screens/bookorbit_admin_screen.dart';
+import '../screens/bookorbit_api_keys_screen.dart';
+import '../screens/bookorbit_email_screen.dart';
+import '../screens/book_requests_screen.dart';
+import '../screens/achievements_screen.dart';
+import '../screens/server_notifications_screen.dart';
+import '../services/achievements.dart';
+import '../services/bookorbit_notification_socket.dart';
+import '../services/api_service.dart';
 import '../screens/downloads_screen.dart';
 import '../screens/bookmarks_screen.dart';
 import '../screens/backup_sync_screen.dart';
@@ -34,6 +47,7 @@ import '../screens/auth_sessions_screen.dart';
 import '../screens/transcription_settings_screen.dart';
 import '../main.dart' show applyThemeMode, applyTrustAllCerts, applyFlatBackground, applyColorSource, applyManualSeed, applyGradientIntensity, applyUseColorEverywhere, applyEinkModeTheme, applyOrientationLock, localeNotifier, flatNotifier, gradientIntensityNotifier, snappyTransitionsNotifier;
 import '../services/wording.dart';
+import '../utils/app_platform.dart';
 import '../utils/share_origin.dart';
 import '../widgets/settings_search.dart';
 import 'settings_search_index.dart';
@@ -47,30 +61,163 @@ import '../widgets/overlay_toast.dart';
 import '../widgets/tips_sheet.dart';
 import '../widgets/feature_hint.dart';
 import '../widgets/welcome_sheet.dart';
+import '../widgets/whats_new_prompt.dart';
 import '../widgets/rmab_config_sheet.dart';
 import '../widgets/server_connection_editor.dart';
 import '../widgets/server_admin_status_badges.dart';
 import '../l10n/app_localizations.dart';
+import '../utils/desktop_workspace.dart';
+import '../widgets/desktop_wheel_scroll_region.dart';
+import '../widgets/sign_in_again.dart';
+
+class _SettingsSectionDestination {
+  final String id;
+  final IconData icon;
+  final String label;
+
+  const _SettingsSectionDestination(this.id, this.icon, this.label);
+}
+
+/// Desktop: a section list on the left as a table of contents, the
+/// settings on the right. Off the desktop workspace it is just [child].
+class _SettingsAdaptiveFrame extends StatelessWidget {
+  final bool desktopMode;
+  final String? selectedSection;
+  final List<_SettingsSectionDestination> destinations;
+  final ValueChanged<String> onSectionSelected;
+  final ScrollController scrollController;
+  final Widget child;
+
+  const _SettingsAdaptiveFrame({
+    required this.desktopMode,
+    required this.selectedSection,
+    required this.destinations,
+    required this.onSectionSelected,
+    required this.scrollController,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!desktopMode) return child;
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 224,
+          child: Material(
+            color: cs.surface.withValues(alpha: 0.38),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 20, 14, 20),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: Text(
+                    AppLocalizations.of(context)!.settingsTitle,
+                    style: tt.labelMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                for (final destination in destinations)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Material(
+                      color: selectedSection == destination.id
+                          ? cs.primary.withValues(alpha: 0.14)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(11),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => onSectionSelected(destination.id),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                destination.icon,
+                                size: 19,
+                                color: selectedSection == destination.id
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Text(
+                                  destination.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tt.bodyMedium?.copyWith(
+                                    color: selectedSection == destination.id
+                                        ? cs.onSurface
+                                        : cs.onSurfaceVariant,
+                                    fontWeight:
+                                        selectedSection == destination.id
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        VerticalDivider(
+          width: 1,
+          thickness: 1,
+          color: cs.outlineVariant.withValues(alpha: 0.35),
+        ),
+        Expanded(
+          child: DesktopWheelScrollRegion(
+            controller: scrollController,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 880),
+                child: SizedBox.expand(child: child),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
+  State<SettingsScreen> createState() => SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class SettingsScreenState extends State<SettingsScreen> {
   static const _isPlayStoreBuild = bool.fromEnvironment('PLAYSTORE_BUILD');
   static const _isGithubBuild = bool.fromEnvironment('GITHUB_BUILD');
   static const _isDevBuild = bool.fromEnvironment('DEV_BUILD');
   // Distribution label shown next to the version. The F-Droid build passes
   // no define, so it falls through here.
-  static String get _flavorLabel => _isDevBuild
-      ? 'Dev'
-      : _isGithubBuild ? 'GitHub' : _isPlayStoreBuild ? 'Play Store' : 'F-Droid';
+  static String get _flavorLabel => AppPlatform.isWeb
+      ? 'Web'
+      : _isDevBuild
+          ? 'Dev'
+          : _isGithubBuild ? 'GitHub' : _isPlayStoreBuild ? 'Play Store' : 'F-Droid';
 
   String _versionLine(AppLocalizations l) {
-    final base = Platform.isIOS
+    final base = AppPlatform.isIOS
         ? l.appVersionFormat(_appVersion)
         : '$_flavorLabel - $_appVersion';
     final beta = betaNumberFor(_appVersion);
@@ -93,7 +240,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _notifChapterProgress = false;
   bool _notifSpeedBookmark = false;
   bool _duckBriefInterruptions = false;
+  bool _keepPlayingWithOtherApps = false;
   bool _autoplayOnCarConnect = false;
+  bool _keepScreenOnPlayer = false;
+  bool _keepScreenOnCarMode = false;
+  String _carBookSort = 'title';
+  bool _carBookSortReverse = false;
+  String _carPodcastSort = 'title';
+  bool _carEpisodesOldestFirst = false;
+  String _siriStatus = 'notDetermined';
   bool _lockSeekBar = false;
   bool _mp3IndexSeeking = false;
   bool _speedAdjustedTime = true;
@@ -134,11 +289,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _mergeAbsorbingLibraries = false;
   bool _podcastTabEnabled = false;
   String _podcastTabLibraryId = '';
+  bool _statsTabShown = true;
   int _episodeNotifMinutes = 0;
   int _maxConcurrentDownloads = 1;
   bool _hideEbookOnly = false;
+  bool _showAudibleRating = true;
   bool _showGoodreadsButton = false;
+  bool _homeCardsOpenDetails = false;
   bool _showExplicitBadge = true;
+  bool _showEbookBadge = true;
   bool _loggingEnabled = false;
   bool _fullScreenPlayer = false;
   bool _lockPortrait = false;
@@ -149,6 +308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _rectangleCovers = false;
   bool _showSubtitles = false;
   String _coverSize = 'medium';
+  String _cardButtonFill = 'subtle';
   // Per-library overrides shown in the Library section, scoped to whichever
   // library is currently selected (scales to accounts with many libraries -
   // no giant list, just "whatever you're browsing right now").
@@ -158,6 +318,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _curLibSkipOverride = false;
   int _curLibSkipForward = 30;
   int _curLibSkipBack = 10;
+  bool _curLibSpeedOverride = false;
+  double _curLibSpeed = 1.0;
   bool _coverPlayButton = false;
   String _cardBackground = 'blurred';
   double _progressTextScale = 1.0;
@@ -183,8 +345,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Recent sessions is intentionally absent: it infinite-scrolls, so it is
   // pinned to the bottom of the stats page and can't be reordered or hidden.
   static const _statsSectionIds = [
-    'hero', 'goals', 'periods', 'activity', 'chart', 'heatmap', 'dayofweek', 'top', 'yearreview',
+    'hero', 'goals', 'periods', 'activity', 'chart', 'heatmap', 'dayofweek', 'timeofday', 'top',
+    'finished', 'sources', 'habits', 'yearreview',
   ];
+  // Only BookOrbit has the numbers behind these.
+  static const _bookOrbitStatsSections = {'timeofday', 'finished', 'sources', 'habits'};
   int _streamingCacheSizeMb = 0;
   bool _localServerEnabled = false;
   String _localServerUrl = '';
@@ -192,6 +357,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _trustAllCerts = false;
   bool _includePreReleases = false;
   String? _rmabBaseUrl;
+  bool _bookRequestsOn = false;
+
+  ApiService? _inboxApi;
+  bool _boNotificationsOn = false;
+  int? _boUnread;
+  bool? _boAchievementsOn;
+  AchievementCatalogue? _boAchievements;
+
+  static const _kBoNotificationsTile = 'bo_tile_notifications';
+  static const _kBoAchievementsTile = 'bo_tile_achievements';
+  bool _boTilesRemembered = false;
+
+  /// BookOrbit's notification badge and achievement count for the tiles under
+  /// the account card. The tiles themselves come up straight away from what
+  /// the server said last time; the server's answer and the numbers follow.
+  Future<void> _loadBookOrbitInbox() async {
+    final auth = context.read<AuthProvider>();
+    final api = auth.apiService;
+    _inboxApi = api;
+    if (api == null || !auth.isBookOrbit) {
+      if (_boNotificationsOn || _boAchievementsOn != null) {
+        setState(() {
+          _boNotificationsOn = false;
+          _boUnread = null;
+          _boAchievementsOn = null;
+          _boAchievements = null;
+        });
+      }
+      return;
+    }
+    if (!_boTilesRemembered) {
+      _boTilesRemembered = true;
+      final (rememberedNotifications, rememberedAchievements) =
+          await (ScopedPrefs.getBool(_kBoNotificationsTile), ScopedPrefs.getBool(_kBoAchievementsTile)).wait;
+      if (!mounted || _inboxApi != api) return;
+      if (rememberedNotifications != null || rememberedAchievements != null) {
+        setState(() {
+          _boNotificationsOn = rememberedNotifications ?? false;
+          _boAchievementsOn = rememberedAchievements;
+        });
+      }
+    }
+    final (notificationsOn, achievementsOn) = await (api.hasServerNotifications(), api.achievementsEnabled()).wait;
+    if (!mounted || _inboxApi != api) return;
+    setState(() {
+      _boNotificationsOn = notificationsOn;
+      _boAchievementsOn = achievementsOn;
+    });
+    unawaited(ScopedPrefs.setBool(_kBoNotificationsTile, notificationsOn));
+    if (achievementsOn != null) unawaited(ScopedPrefs.setBool(_kBoAchievementsTile, achievementsOn));
+    final (unread, catalogue) = await (
+      notificationsOn ? api.unreadNotificationCount() : Future<int?>.value(),
+      achievementsOn == true ? api.achievements() : Future<AchievementCatalogue?>.value(),
+    ).wait;
+    if (!mounted || _inboxApi != api) return;
+    if (unread != null) BookOrbitNotificationSocket.instance.unread.value = (api: api, count: unread);
+    setState(() {
+      _boUnread = unread;
+      _boAchievements = catalogue;
+    });
+  }
+
+  Future<void> _setAchievementsOn(bool on) async {
+    final api = context.read<AuthProvider>().apiService;
+    if (api == null) return;
+    final l = AppLocalizations.of(context)!;
+    final before = _boAchievementsOn;
+    setState(() => _boAchievementsOn = on);
+    if (await api.setAchievementsEnabled(on)) {
+      if (!mounted) return;
+      showOverlayToast(context, on ? l.achievementsTurnedOn : l.achievementsTurnedOff,
+          icon: Icons.check_circle_outline_rounded);
+      _loadBookOrbitInbox();
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _boAchievementsOn = before);
+    showOverlayToast(context, l.achievementsSwitchFailed, icon: Icons.error_outline_rounded);
+  }
+
+  Widget _inboxTile(ColorScheme cs, TextTheme tt,
+      {required IconData icon, required String title, required String subtitle, bool dot = false, required VoidCallback onTap}) {
+    return Material(
+      color: cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(children: [
+            Badge(
+              isLabelVisible: dot,
+              smallSize: 8,
+              child: Icon(icon, color: cs.primary, size: 22),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                if (subtitle.isNotEmpty)
+                  Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadBookRequests() async {
+    final api = context.read<AuthProvider>().apiService;
+    final on = api != null && (await api.bookRequestAccess()).canRequest;
+    if (mounted && on != _bookRequestsOn) setState(() => _bookRequestsOn = on);
+  }
   String? _rmabApiToken;
   bool _loaded = false;
   int _adminIssueCount = 0;
@@ -210,7 +492,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _settingsSearchController = TextEditingController();
   String _settingsQuery = '';
 
+  /// The desktop sidebar's account button opens the same sheet the profile
+  /// card does.
+  void showAccountMenu() {
+    if (mounted) _showAccountSheet(context);
+  }
+
   GlobalKey _keyFor(String section) => _sectionKeys.putIfAbsent(section, () => GlobalKey());
+
+  final _settingsScrollController = ScrollController();
+
+  /// The desktop sidebar: open the section and bring it into view.
+  void _jumpToSection(String section) {
+    setState(() => _expandedSection = section);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _keyFor(section).currentContext;
+      if (!mounted || ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.02,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    });
+  }
 
   void _onSectionExpanded(String section, bool expanded) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -233,11 +538,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  bool _whatsNewOn = true;
+
   @override
   void initState() {
     super.initState();
     _localServerController = TextEditingController();
     _loadSettings();
+    WhatsNewPrompt.isEnabled().then((on) {
+      if (mounted) setState(() => _whatsNewOn = on);
+    });
+    _loadBookRequests();
     _loadAdminIssueCount();
     _refreshSyncStatus();
     SocketService().addItemsChangedListener(_onServerItemsChanged);
@@ -294,6 +605,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     PlayerSettings.settingsChanged.removeListener(_onExternalSettingsChange);
     _localServerController.dispose();
     _settingsSearchController.dispose();
+    _settingsScrollController.dispose();
     super.dispose();
   }
 
@@ -399,6 +711,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
     applyManualSeed(argb);
   }
 
+  Widget _carSortPicker(TextTheme tt, String label, String value,
+      List<(String, String)> options, ValueChanged<String> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: tt.titleSmall),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: [
+                for (final (key, text) in options)
+                  ButtonSegment(
+                    value: key,
+                    label: FittedBox(
+                        fit: BoxFit.scaleDown, child: Text(text, maxLines: 1)),
+                  ),
+              ],
+              selected: {value},
+              onSelectionChanged:
+                  _loaded ? (selected) => onChanged(selected.first) : null,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildColorSwatches(ColorScheme cs) {
     final l = AppLocalizations.of(context)!;
     return Wrap(
@@ -466,14 +810,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _showNavHoldDialog() async {
     final l = AppLocalizations.of(context)!;
-    final isAdmin = context.read<AuthProvider>().isAdmin;
+    final auth = context.read<AuthProvider>();
     final libraries = context.read<LibraryProvider>().libraries;
     final ids = navHoldAllIds(
-      isAdmin: isAdmin,
+      admin: NavHoldAdmin.forAccount(isAdmin: auth.isAdmin, bookOrbit: auth.bookOrbitAdmin),
       libraryIds: [
         for (final lib in libraries)
-          if ((lib['id'] as String?)?.isNotEmpty == true) lib['id'] as String,
+          if ((lib['id'] as String?)?.isNotEmpty == true && lib['id'] != ApiService.bookDockLibraryId)
+            lib['id'] as String,
       ],
+      bookRequests: context.read<AuthProvider>().apiService?.isBookOrbit == true,
     );
     final validIds = ids.toSet();
     final podcastTab = await PlayerSettings.getPodcastTabEnabled();
@@ -729,10 +1075,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     PlayerSettings.setStatsBookGoal(_statsBookGoal);
   }
 
-  List<String> get _mergedStatsOrder => [
-        ..._statsSectionOrder.where(_statsSectionIds.contains),
-        ..._statsSectionIds.where((id) => !_statsSectionOrder.contains(id)),
-      ];
+  List<String> get _mergedStatsOrder {
+    final bookOrbit = context.read<AuthProvider>().isBookOrbit;
+    final ids = [
+      for (final id in _statsSectionIds)
+        if (bookOrbit || !_bookOrbitStatsSections.contains(id)) id,
+    ];
+    return [
+      ..._statsSectionOrder.where(ids.contains),
+      ...ids.where((id) => !_statsSectionOrder.contains(id)),
+    ];
+  }
 
   String _statsSectionLabel(AppLocalizations l, String id) {
     switch (id) {
@@ -743,6 +1096,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case 'chart': return l.statsChartTitle;
       case 'heatmap': return l.statsChartHeatmap;
       case 'dayofweek': return l.statsDayOfWeek;
+      case 'timeofday': return l.statsTimeOfDay;
+      case 'finished': return l.statsFinishedByMonth;
+      case 'sources': return l.statsWhereTitle;
+      case 'habits': return l.statsHabits;
       case 'top': return l.statsMostListened;
       case 'yearreview': return 'Year in Review';
     }
@@ -758,6 +1115,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case 'chart': return Icons.bar_chart_rounded;
       case 'heatmap': return Icons.calendar_view_month_rounded;
       case 'dayofweek': return Icons.view_week_rounded;
+      case 'timeofday': return Icons.schedule_rounded;
+      case 'finished': return Icons.event_available_rounded;
+      case 'sources': return Icons.devices_rounded;
+      case 'habits': return Icons.insights_rounded;
       case 'top': return Icons.star_outline_rounded;
       case 'yearreview': return Icons.auto_awesome_rounded;
     }
@@ -874,7 +1235,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await PlayerSettings.setEpisodeNotifIntervalMinutes(picked);
     await EpisodeNotificationService.syncRegistration();
     // Make sure notifications are allowed when turning the feature on.
-    if (picked > 0) await Permission.notification.request();
+    if (picked > 0) {
+      if (AppPlatform.isIOS) {
+        await EpisodeNotificationService.requestIosPermission();
+      } else {
+        await Permission.notification.request();
+      }
+    }
   }
 
   Future<void> _pickPodcastTabLibrary(List<Map<String, dynamic>> podcastLibs) async {
@@ -959,8 +1326,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final progressScale = results.last as double;
     final mp3IndexSeek = await PlayerSettings.getMp3IndexSeeking();
     final coverSize = await PlayerSettings.getCoverSize();
+    final cardButtonFill = await PlayerSettings.getCardButtonFill();
     final flatBackground = await PlayerSettings.getFlatBackground();
+    final showAudibleRating = await PlayerSettings.getShowAudibleRating();
     final showSubtitles = await PlayerSettings.getShowSubtitles();
+    final showEbookBadge = await PlayerSettings.getShowEbookBadge();
     final einkMode = await PlayerSettings.getEinkMode();
     final colorSource = await PlayerSettings.getColorSource();
     final manualSeed = await PlayerSettings.getManualSeedColor();
@@ -1038,12 +1408,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final longBack = await PlayerSettings.getLongBackSkip();
     final podcastTabEnabled = await PlayerSettings.getPodcastTabEnabled();
     final podcastTabLibraryId = await PlayerSettings.getPodcastTabLibraryId();
+    final statsTabShown = await PlayerSettings.getStatsTabShown();
     final episodeNotifMinutes = await PlayerSettings.getEpisodeNotifIntervalMinutes();
     final duckBriefInterruptions = await PlayerSettings.getDuckBriefInterruptions();
+    final keepPlayingWithOtherApps = await PlayerSettings.getKeepPlayingWithOtherApps();
     final autoplayOnCarConnect = await PlayerSettings.getAutoplayOnCarConnect();
+    final keepScreenOnPlayer = await PlayerSettings.getKeepScreenOnInPlayer();
+    final keepScreenOnCarMode = await PlayerSettings.getKeepScreenOnInCarMode();
+    final carBookSort = await PlayerSettings.getCarBookSort();
+    final carBookSortReverse = await PlayerSettings.getCarBookSortReverse();
+    final carPodcastSort = await PlayerSettings.getCarPodcastSort();
+    final carEpisodesOldestFirst = await PlayerSettings.getCarEpisodesOldestFirst();
     if (mounted) setState(() {
       _podcastTabEnabled = podcastTabEnabled;
       _podcastTabLibraryId = podcastTabLibraryId;
+      _statsTabShown = statsTabShown;
       _episodeNotifMinutes = episodeNotifMinutes;
       _sleepRewindSeconds = sleepRewind;
       _lockPortrait = lockPortrait;
@@ -1060,7 +1439,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _notifChapterProgress = notifChapter;
       _notifSpeedBookmark = notifSpeedBookmark;
       _duckBriefInterruptions = duckBriefInterruptions;
+      _keepPlayingWithOtherApps = keepPlayingWithOtherApps;
       _autoplayOnCarConnect = autoplayOnCarConnect;
+      _keepScreenOnPlayer = keepScreenOnPlayer;
+      _keepScreenOnCarMode = keepScreenOnCarMode;
+      _carBookSort = carBookSort;
+      _carBookSortReverse = carBookSortReverse;
+      _carPodcastSort = carPodcastSort;
+      _carEpisodesOldestFirst = carEpisodesOldestFirst;
       _lockSeekBar = lockSeek;
       _speedAdjustedTime = speedAdj;
       _forwardSkip = fwd;
@@ -1076,6 +1462,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _mergeAbsorbingLibraries = mergeLibs;
       _maxConcurrentDownloads = maxConc;
       _hideEbookOnly = hideEbook;
+      _showAudibleRating = showAudibleRating;
       _showGoodreadsButton = showGoodreads;
       _loggingEnabled = logging;
       _fullScreenPlayer = fullScreen;
@@ -1106,6 +1493,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _rectangleCovers = rectCovers;
       _showSubtitles = showSubtitles;
       _coverSize = coverSize;
+      _cardButtonFill = cardButtonFill;
       _coverPlayButton = coverPlay;
       _cardBackground = cardBg;
       _progressTextScale = progressScale;
@@ -1115,6 +1503,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _longBackSkip = longBack;
       _trustAllCerts = trustCerts;
       _showExplicitBadge = showExplicit;
+      _showEbookBadge = showEbookBadge;
       _includePreReleases = preReleases;
       _sleepFadeDuration = fadeDur;
       _sleepChime = chime;
@@ -1135,8 +1524,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       _loaded = true;
     });
+    final cardsOpenDetails = await PlayerSettings.getHomeCardsOpenDetails();
+    if (mounted) setState(() => _homeCardsOpenDetails = cardsOpenDetails);
     final libId = mounted ? context.read<LibraryProvider>().selectedLibraryId : null;
     if (libId != null) _loadCurrentLibraryOverrides(libId);
+    if (AppPlatform.isIOS) _refreshSiriStatus();
+  }
+
+  Future<void> _refreshSiriStatus() async {
+    final status = await SiriService().authorizationStatus();
+    if (mounted) setState(() => _siriStatus = status);
   }
 
   /// (Re)loads the cover-shape + skip overrides for whichever library is
@@ -1146,8 +1543,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final shape = await PlayerSettings.getRectangleCoversOverride(libraryId);
     final subtitles = await PlayerSettings.getShowSubtitlesOverride(libraryId);
     final skip = await PlayerSettings.getSkipOverride(libraryId);
+    final speed = await PlayerSettings.getSpeedOverride(libraryId);
     if (mounted) setState(() {
       _curLibId = libraryId;
+      _curLibSpeedOverride = speed != null;
+      _curLibSpeed = speed ?? _defaultSpeed;
       _curLibCoverShape = shape ?? 'default';
       _curLibSubtitles = subtitles ?? 'default';
       _curLibSkipOverride = skip != null;
@@ -1543,7 +1943,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     }
     final serverVersion = auth.serverVersion?.trim();
-    if (auth.isAdmin && serverVersion != null && serverVersion.isNotEmpty &&
+    final serverAdmin = auth.isAdmin || auth.bookOrbitAdmin?.any == true;
+    if (serverAdmin && serverVersion != null && serverVersion.isNotEmpty &&
         !_serverUpdateCheckRunning && _serverUpdateCheckedFor != serverVersion) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadServerUpdate(serverVersion);
@@ -1554,7 +1955,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (mounted) _loadCurrentLibraryOverrides(lib.selectedLibraryId!);
       });
     }
+    if (auth.apiService != _inboxApi) {
+      _inboxApi = auth.apiService;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadBookOrbitInbox();
+      });
+    }
 
+    final isDesktopSettings = isDesktopWorkspace(context);
+    // Media controls, downloads and permissions are phone matters; the rest
+    // is what the desktop sidebar lists.
+    final destinations = <_SettingsSectionDestination>[
+      _SettingsSectionDestination('Appearance', Icons.palette_outlined, l.sectionAppearance),
+      _SettingsSectionDestination('Customize Stats', Icons.bar_chart_rounded, l.settingsCustomizeStats),
+      _SettingsSectionDestination('Absorbing Cards', Icons.style_rounded, Wording.of(context).sectionAbsorbingCards),
+      _SettingsSectionDestination('Playback', Icons.play_circle_outline_rounded, l.sectionPlayback),
+      _SettingsSectionDestination('Sleep Timer', Icons.bedtime_outlined, l.sectionSleepTimer),
+      _SettingsSectionDestination('Library', Icons.auto_stories_outlined, l.sectionLibrary),
+      _SettingsSectionDestination('Issues & Support', Icons.support_agent_rounded, l.sectionIssuesAndSupport),
+      _SettingsSectionDestination('Advanced', Icons.tune_rounded, l.sectionAdvanced),
+    ];
     return Scaffold(
       body: Container(
         decoration: flatNotifier.value ? null : BoxDecoration(
@@ -1570,11 +1990,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         child: SafeArea(
+        child: _SettingsAdaptiveFrame(
+        desktopMode: isDesktopSettings,
+        selectedSection: _expandedSection,
+        destinations: destinations,
+        scrollController: _settingsScrollController,
+        onSectionSelected: _jumpToSection,
         child: CustomScrollView(
+        controller: _settingsScrollController,
         slivers: [
           SliverToBoxAdapter(
             child: AbsorbPageHeader(
               title: l.settingsTitle,
+              showBranding: !isDesktopSettings,
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
             ),
           ),
@@ -1624,6 +2052,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 8),
 
                 // ── Tips & Tricks ──
+                if (!isDesktopSettings)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   child: GestureDetector(
@@ -1660,10 +2089,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 8),
 
                 // ── User Profile ──
+                if (!isDesktopSettings)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                   child: GestureDetector(
-                    onTap: () => _showAccountSheet(context),
+                    onTap: () => auth.isSignedOut ? openSignInAgain(context) : _showAccountSheet(context),
                     child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
@@ -1692,6 +2122,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Row(children: [
                             Flexible(child: Text(auth.username ?? l.userFallback, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                               overflow: TextOverflow.ellipsis)),
+                            const SizedBox(width: 8),
+                            _serverKindTag(cs, tt, auth.isBookOrbit),
                             if (auth.isAdmin) ...[
                               const SizedBox(width: 8),
                               Container(
@@ -1710,6 +2142,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             auth.serverUrl?.replaceAll(RegExp(r'^https?://'), '').replaceAll(RegExp(r'/+$'), '') ?? '',
                             maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant.withValues(alpha: 0.6))),
+                          if (auth.isSignedOut) ...[
+                            const SizedBox(height: 2),
+                            Text(l.signedOutTapToSignIn,
+                              style: tt.labelSmall?.copyWith(color: cs.error, fontWeight: FontWeight.w600)),
+                          ],
                         ])),
                         Icon(Icons.chevron_right_rounded, size: 20, color: cs.primary.withValues(alpha: 0.5)),
                       ]),
@@ -1717,8 +2154,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
+                if (auth.isBookOrbit && (_boNotificationsOn || _boAchievementsOn == true))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: Row(children: [
+                      if (_boNotificationsOn)
+                        Expanded(
+                          child: ValueListenableBuilder(
+                            valueListenable: BookOrbitNotificationSocket.instance.unread,
+                            builder: (context, _, _) {
+                              final unread =
+                                  BookOrbitNotificationSocket.instance.unreadFor(auth.apiService) ?? _boUnread;
+                              return _inboxTile(cs, tt,
+                                  icon: Icons.notifications_rounded,
+                                  title: l.notifications,
+                                  subtitle: unread == null ? '' : l.boNotificationsUnread(unread),
+                                  dot: (unread ?? 0) > 0,
+                                  onTap: () async {
+                                    await ServerNotificationsScreen.open(context);
+                                    if (mounted) _loadBookOrbitInbox();
+                                  });
+                            },
+                          ),
+                        ),
+                      if (_boNotificationsOn && _boAchievementsOn == true) const SizedBox(width: 10),
+                      if (_boAchievementsOn == true)
+                        Expanded(
+                          child: _inboxTile(cs, tt,
+                              icon: Icons.emoji_events_rounded,
+                              title: l.achievementsTitle,
+                              subtitle: _boAchievements == null
+                                  ? ''
+                                  : l.achievementsEarnedSummary(
+                                      _boAchievements!.totalEarned, _boAchievements!.totalAvailable),
+                              onTap: () async {
+                                await AchievementsScreen.open(context);
+                                if (mounted) _loadBookOrbitInbox();
+                              }),
+                        ),
+                    ]),
+                  ),
+
                 // ── Admin Controls ──
-                if (auth.isAdmin)
+                // The desktop sidebar carries the admin button instead.
+                if (auth.isAdmin && !isDesktopWorkspace(context))
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                     child: Material(
@@ -1754,6 +2233,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   updateTooltip: _serverUpdate == null
                                       ? ''
                                       : l.serverUpdateAvailable(_serverUpdate!.latestVersion),
+                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                if (auth.bookOrbitAdmin?.any == true && !isDesktopWorkspace(context))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: Material(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => const BookOrbitAdminScreen(),
+                        )),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          child: Row(
+                            children: [
+                              Icon(Icons.admin_panel_settings_rounded, color: cs.primary, size: 22),
+                              const SizedBox(width: 14),
+                              Expanded(child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(l.serverAdmin, style: tt.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600)),
+                                  Text(l.boAdminSubtitle,
+                                    style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                                ],
+                              )),
+                              if (_serverUpdate != null) ...[
+                                ServerAdminStatusBadges(
+                                  issueCount: 0,
+                                  updateVersion: _serverUpdate!.latestVersion,
+                                  updateTooltip: l.serverUpdateAvailable(_serverUpdate!.latestVersion),
                                 ),
                                 const SizedBox(width: 10),
                               ],
@@ -1956,9 +2477,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ButtonSegment(value: 0, label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.startScreenHome, maxLines: 1))),
                                 ButtonSegment(value: 1, label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.startScreenLibrary, maxLines: 1))),
                                 ButtonSegment(value: 2, label: FittedBox(fit: BoxFit.scaleDown, child: Text(Wording.of(context).startScreenAbsorb, maxLines: 1))),
-                                ButtonSegment(value: 3, label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.startScreenStats, maxLines: 1))),
+                                if (_statsTabShown)
+                                  ButtonSegment(value: 3, label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.startScreenStats, maxLines: 1))),
                               ],
-                              selected: {_startScreen},
+                              selected: {_statsTabShown || _startScreen != 3 ? _startScreen : 0},
                               onSelectionChanged: _loaded ? (selected) {
                                 final idx = selected.first;
                                 setState(() => _startScreen = idx);
@@ -2077,6 +2599,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(l.cardButtonFill, style: tt.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            l.cardButtonFillSubtitle,
+                            style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<String>(
+                              showSelectedIcon: false,
+                              segments: [
+                                ButtonSegment(value: 'clear', label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.cardButtonFillClear, maxLines: 1))),
+                                ButtonSegment(value: 'subtle', label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.cardButtonFillSubtle, maxLines: 1))),
+                                ButtonSegment(value: 'solid', label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.cardButtonFillSolid, maxLines: 1))),
+                              ],
+                              selected: {_cardButtonFill},
+                              onSelectionChanged: _loaded ? (selected) {
+                                final v = selected.first;
+                                setState(() => _cardButtonFill = v);
+                                PlayerSettings.setCardButtonFill(v);
+                              } : null,
+                              style: const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     SwitchListTile(
                       title: const Text('Classic wording'),
                       subtitle: Text(
@@ -2093,7 +2651,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     // iPadOS ignores orientation preferences for multitasking
                     // apps, so the lock can't work there - hide it on iPad.
-                    if (!(Platform.isIOS && MediaQuery.sizeOf(context).shortestSide >= 600)) ...[
+                    if (!(AppPlatform.isIOS && MediaQuery.sizeOf(context).shortestSide >= 600)) ...[
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       SwitchListTile(
                         title: const Text('Lock rotation'),
@@ -2123,6 +2681,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   isExpanded: _expandedSection == 'Customize Stats',
                   onExpansionChanged: (v) => _onSectionExpanded('Customize Stats', v),
                   children: [
+                    SwitchListTile(
+                      title: Text(l.settingsStatsTab),
+                      subtitle: Text(l.settingsStatsTabDesc,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _statsTabShown,
+                      onChanged: _loaded ? (v) async {
+                        setState(() => _statsTabShown = v);
+                        await PlayerSettings.setStatsTabShown(v);
+                        // A hidden tab cannot be the start screen.
+                        if (!v && _startScreen == 3) {
+                          setState(() => _startScreen = 0);
+                          await PlayerSettings.setStartScreen(0);
+                        }
+                      } : null,
+                    ),
+                    if (!_statsTabShown)
+                      ListTile(
+                        leading: const Icon(Icons.bar_chart_rounded),
+                        title: Text(l.settingsOpenStats),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const StatsScreen(pushed: true)),
+                        ),
+                      ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       child: Column(
@@ -2392,6 +2976,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       } : null,
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      title: Text(l.keepScreenOnPlayer),
+                      subtitle: Text(l.keepScreenOnPlayerSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _keepScreenOnPlayer,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _keepScreenOnPlayer = v);
+                        PlayerSettings.setKeepScreenOnInPlayer(v);
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     ValueListenableBuilder<bool>(
                       valueListenable: classicWordingNotifier,
                       builder: (context, _, __) {
@@ -2472,7 +3067,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ButtonSegment(value: 'off', icon: const Icon(Icons.stop_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeOff))),
                               ButtonSegment(value: 'manual', icon: const Icon(Icons.queue_music_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeManual))),
                               ButtonSegment(value: 'auto_next', icon: const Icon(Icons.skip_next_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeAuto))),
-                              ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
+                              if (!context.read<AuthProvider>().isBookOrbit || _mergedQueueMode == 'playlist')
+                                ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
                             ],
                             selected: {_mergedQueueMode},
                             onSelectionChanged: _loaded
@@ -2490,7 +3086,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ButtonSegment(value: 'off', icon: const Icon(Icons.stop_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeOff))),
                               ButtonSegment(value: 'manual', icon: const Icon(Icons.queue_music_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeManual))),
                               ButtonSegment(value: 'auto_next', icon: const Icon(Icons.skip_next_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeSeriesLabel))),
-                              ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
+                              if (!context.read<AuthProvider>().isBookOrbit || _bookQueueMode == 'playlist')
+                                ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
                             ],
                             selected: {_bookQueueMode},
                             onSelectionChanged: _loaded
@@ -2508,7 +3105,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ButtonSegment(value: 'off', icon: const Icon(Icons.stop_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeOff))),
                                 ButtonSegment(value: 'manual', icon: const Icon(Icons.queue_music_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeManual))),
                                 ButtonSegment(value: 'auto_next', icon: const Icon(Icons.skip_next_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModeShowLabel))),
-                                ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
+                                if (!context.read<AuthProvider>().isBookOrbit || _podcastQueueMode == 'playlist')
+                                  ButtonSegment(value: 'playlist', icon: const Icon(Icons.playlist_play_rounded, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(l.queueModePlaylist))),
                               ],
                               selected: {_podcastQueueMode},
                               onSelectionChanged: _loaded
@@ -2657,6 +3255,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: Icon(Icons.refresh_rounded, color: cs.onSurfaceVariant),
                       title: Text(l.resetSpeedPresets),
@@ -2709,7 +3308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         PlayerSettings.setForwardSkip(v.round());
                       } : null,
                     ),
-                    if (Platform.isIOS)
+                    if (AppPlatform.isIOS)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                         child: Text(
@@ -2951,6 +3550,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 16),
 
                 // ── Media Controls ──
+                if (!isDesktopSettings)
                 CollapsibleSection(
                   key: _keyFor('Media Controls'),
                   icon: Icons.dvr_rounded,
@@ -2960,12 +3560,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onExpansionChanged: (v) => _onSectionExpanded('Media Controls', v),
                   children: [
                     SwitchListTile(
-                      title: Text(Platform.isIOS
+                      title: Text(AppPlatform.isIOS
                           ? l.chapterProgressInNotificationIos
                           : l.chapterProgressInNotification),
                       subtitle: Text(
                         _notifChapterProgress
-                            ? (Platform.isIOS
+                            ? (AppPlatform.isIOS
                                 ? l.chapterProgressOnSubtitleIos
                                 : l.chapterProgressOnSubtitle)
                             : l.chapterProgressOffSubtitle,
@@ -2975,6 +3575,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         setState(() => _notifChapterProgress = v);
                         PlayerSettings.setNotificationChapterProgress(v);
                       } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    ListTile(
+                      title: Text(l.nowPlayingText),
+                      subtitle: Text(l.nowPlayingTextSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      trailing: Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant),
+                      onTap: () => NowPlayingTextSheet.show(context),
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     // Cross-platform: drops the seek action so the scrubber in the
@@ -2990,25 +3598,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         PlayerSettings.setLockSeekBar(v);
                       } : null,
                     ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    SwitchListTile(
-                      title: Text(Platform.isIOS
-                          ? l.carConnectAutoplayIos
-                          : l.carConnectAutoplay),
-                      subtitle: Text(
-                        _autoplayOnCarConnect
-                            ? l.carConnectAutoplayOnSubtitle
-                            : l.carConnectAutoplayOffSubtitle,
-                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
-                      value: _autoplayOnCarConnect,
-                      onChanged: _loaded ? (v) {
-                        setState(() => _autoplayOnCarConnect = v);
-                        PlayerSettings.setAutoplayOnCarConnect(v);
-                      } : null,
-                    ),
                     // Android only: chooses which pair fills the phone media
                     // player's two extra slots. iOS uses CarPlay's own buttons.
-                    if (Platform.isAndroid) ...[
+                    if (AppPlatform.isAndroid) ...[
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       SwitchListTile(
                         title: const Text('Duck brief interruptions'),
@@ -3021,6 +3613,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onChanged: _loaded ? (v) {
                           setState(() => _duckBriefInterruptions = v);
                           PlayerSettings.setDuckBriefInterruptions(v);
+                        } : null,
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      SwitchListTile(
+                        title: const Text('Play with other audio'),
+                        subtitle: Text(
+                          _keepPlayingWithOtherApps
+                              ? 'Keeps playing when another app starts its own audio'
+                              : 'Pauses when another app starts its own audio',
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                        value: _keepPlayingWithOtherApps,
+                        onChanged: _loaded ? (v) {
+                          setState(() => _keepPlayingWithOtherApps = v);
+                          PlayerSettings.setKeepPlayingWithOtherApps(v);
                         } : null,
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
@@ -3042,6 +3648,146 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 16),
 
+                // ── Car ──
+                if (!AppPlatform.lacksPhonePlugins)
+                CollapsibleSection(
+                  key: _keyFor('Car'),
+                  icon: Icons.directions_car_rounded,
+                  title: AppPlatform.isIOS ? l.sectionCarIos : l.sectionCar,
+                  cs: cs,
+                  isExpanded: _expandedSection == 'Car',
+                  onExpansionChanged: (v) => _onSectionExpanded('Car', v),
+                  children: [
+                    SwitchListTile(
+                      title: Text(AppPlatform.isIOS
+                          ? l.carConnectAutoplayIos
+                          : l.carConnectAutoplay),
+                      subtitle: Text(
+                        _autoplayOnCarConnect
+                            ? l.carConnectAutoplayOnSubtitle
+                            : l.carConnectAutoplayOffSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _autoplayOnCarConnect,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _autoplayOnCarConnect = v);
+                        PlayerSettings.setAutoplayOnCarConnect(v);
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      title: Text(l.keepScreenOnCarMode),
+                      subtitle: Text(l.keepScreenOnCarModeSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _keepScreenOnCarMode,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _keepScreenOnCarMode = v);
+                        PlayerSettings.setKeepScreenOnInCarMode(v);
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    _carSortPicker(
+                      tt,
+                      l.carBookOrder,
+                      _carBookSort,
+                      [('title', l.title), ('author', l.author), ('added', l.dateAdded)],
+                      (v) {
+                        setState(() => _carBookSort = v);
+                        PlayerSettings.setCarBookSort(v)
+                            .then((_) => AndroidAutoService.browseOrderChanged());
+                      },
+                    ),
+                    SwitchListTile(
+                      title: Text(l.carBookOrderReverse),
+                      subtitle: Text(l.carBookOrderReverseSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _carBookSortReverse,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _carBookSortReverse = v);
+                        PlayerSettings.setCarBookSortReverse(v)
+                            .then((_) => AndroidAutoService.browseOrderChanged());
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    _carSortPicker(
+                      tt,
+                      l.carPodcastOrder,
+                      _carPodcastSort,
+                      [('title', l.title), ('added', l.dateAdded)],
+                      (v) {
+                        setState(() => _carPodcastSort = v);
+                        PlayerSettings.setCarPodcastSort(v)
+                            .then((_) => AndroidAutoService.browseOrderChanged());
+                      },
+                    ),
+                    SwitchListTile(
+                      title: Text(l.carEpisodesOldestFirst),
+                      subtitle: Text(l.carEpisodesOldestFirstSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _carEpisodesOldestFirst,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _carEpisodesOldestFirst = v);
+                        PlayerSettings.setCarEpisodesOldestFirst(v)
+                            .then((_) => AndroidAutoService.browseOrderChanged());
+                      } : null,
+                    ),
+                  ],
+                ),
+                if (!AppPlatform.lacksPhonePlugins) const SizedBox(height: 16),
+
+                if (AppPlatform.isIOS) ...[
+                  // ── Siri ──
+                  CollapsibleSection(
+                    key: _keyFor('Siri'),
+                    icon: Icons.mic_rounded,
+                    title: l.sectionSiri,
+                    cs: cs,
+                    isExpanded: _expandedSection == 'Siri',
+                    onExpansionChanged: (v) {
+                      _onSectionExpanded('Siri', v);
+                      if (v) _refreshSiriStatus();
+                    },
+                    children: [
+                      ListTile(
+                        title: Text(l.siriUseWithSiri),
+                        subtitle: Text(
+                          switch (_siriStatus) {
+                            'authorized' => l.siriStatusOn,
+                            'denied' || 'restricted' => l.siriStatusOff,
+                            _ => l.siriStatusAsk,
+                          },
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                        trailing: _siriStatus == 'authorized'
+                            ? Icon(Icons.check_circle_rounded, color: cs.primary)
+                            : FilledButton.tonal(
+                                onPressed: () async {
+                                  if (_siriStatus == 'notDetermined') {
+                                    await SiriService().requestAuthorization();
+                                  } else {
+                                    await SiriService().openSystemSettings();
+                                  }
+                                  await _refreshSiriStatus();
+                                },
+                                child: Text(_siriStatus == 'notDetermined'
+                                    ? l.siriAllow
+                                    : l.siriOpenSettings),
+                              ),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      ListTile(
+                        title: Text(l.siriThingsToSay),
+                        subtitle: Text(l.siriExamples,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: Text(l.siriShortcutsNote,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
                 // ── Sleep Timer ──
                 CollapsibleSection(
                   key: _keyFor('Sleep Timer'),
@@ -3051,6 +3797,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   isExpanded: _expandedSection == 'Sleep Timer',
                   onExpansionChanged: (v) => _onSectionExpanded('Sleep Timer', v),
                   children: [
+                    // Browsers and computers have no motion sensor to shake.
+                    if (!AppPlatform.lacksPhonePlugins) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                       child: Text(l.shakeDuringSleepTimer, style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
@@ -3101,6 +3849,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 4),
                     ],
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    ],
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                       child: Text(l.buttonDuringSleepTimer, style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
@@ -3132,7 +3881,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     // Shared by shake and button add-time modes, so it shows
                     // whenever either trigger needs it
-                    if (_shakeMode == 'addTime' || _sleepButtonMode == 'addTime') ...[
+                    if ((!AppPlatform.lacksPhonePlugins && _shakeMode == 'addTime') || _sleepButtonMode == 'addTime') ...[
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -3395,6 +4144,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 16),
 
                 // ── Downloads & Storage ──
+                if (!isDesktopSettings)
                 CollapsibleSection(
                   key: _keyFor('Downloads & Storage'),
                   icon: Icons.download_outlined,
@@ -3543,7 +4293,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       } : null,
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
-                    if (!Platform.isIOS && _canPickDownloadLocation)
+                    if (!AppPlatform.isIOS && _canPickDownloadLocation)
                     ListTile(
                       leading: Icon(Icons.folder_outlined, color: cs.primary),
                       title: Text(l.downloadLocation),
@@ -3697,6 +4447,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       } : null,
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    // BookOrbit sends ratings with the book, so the switch
+                    // only applies to Audiobookshelf's live Audible lookup.
+                    if (!context.read<AuthProvider>().isBookOrbit) ...[
+                      SwitchListTile(
+                        title: Text(l.audibleRatings),
+                        subtitle: Text(
+                          _showAudibleRating
+                              ? l.audibleRatingsOnSubtitle
+                              : l.audibleRatingsOffSubtitle,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                        value: _showAudibleRating,
+                        onChanged: _loaded ? (v) {
+                          setState(() => _showAudibleRating = v);
+                          PlayerSettings.setShowAudibleRating(v);
+                        } : null,
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                    ],
+                    SwitchListTile(
+                      title: Text(l.homeCardsOpenDetails),
+                      subtitle: Text(
+                        _homeCardsOpenDetails
+                            ? l.homeCardsOpenDetailsOnSubtitle
+                            : l.homeCardsOpenDetailsOffSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _homeCardsOpenDetails,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _homeCardsOpenDetails = v);
+                        PlayerSettings.setHomeCardsOpenDetails(v);
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     SwitchListTile(
                       title: Text(l.showGoodreadsButton),
                       subtitle: Text(
@@ -3722,6 +4504,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: _loaded ? (v) {
                         setState(() => _showExplicitBadge = v);
                         PlayerSettings.setShowExplicitBadge(v);
+                      } : null,
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      title: Text(l.showEbookBadge),
+                      subtitle: Text(
+                        _showEbookBadge
+                            ? l.showEbookBadgeOnSubtitle
+                            : l.showEbookBadgeOffSubtitle,
+                        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _showEbookBadge,
+                      onChanged: _loaded ? (v) {
+                        setState(() => _showEbookBadge = v);
+                        PlayerSettings.setShowEbookBadge(v);
                       } : null,
                     ),
                     if (lib.libraries.length > 1) ...[
@@ -3840,12 +4636,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           } : null,
                         ),
                       ],
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      SwitchListTile(
+                        title: Text(l.currentLibrarySpeedOverride),
+                        subtitle: Text(
+                          _curLibSpeedOverride
+                              ? l.currentLibrarySpeedOverrideOnSubtitle
+                              : l.currentLibrarySpeedOverrideOffSubtitle,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                        ),
+                        value: _curLibSpeedOverride,
+                        onChanged: _loaded ? (v) {
+                          setState(() => _curLibSpeedOverride = v);
+                          PlayerSettings.setSpeedOverride(_curLibId!, v ? _curLibSpeed : null);
+                        } : null,
+                      ),
+                      if (_curLibSpeedOverride) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(l.currentLibrarySpeed, style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
+                              Text(l.speedValue(_curLibSpeed.toStringAsFixed(2)), style: tt.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600, color: cs.primary)),
+                            ],
+                          ),
+                        ),
+                        AbsorbSlider(
+                          value: _curLibSpeed,
+                          min: 0.5, max: 5.0, divisions: 90,
+                          onChanged: _loaded ? (v) {
+                            final s = (v * 20).round() / 20.0;
+                            setState(() => _curLibSpeed = s);
+                            PlayerSettings.setSpeedOverride(_curLibId!, s);
+                          } : null,
+                        ),
+                      ],
                     ],
                   ],
                 ),
                 const SizedBox(height: 16),
 
                 // ── Permissions ──
+                if (!isDesktopSettings)
                 CollapsibleSection(
                   key: _keyFor('Permissions'),
                   icon: Icons.shield_outlined,
@@ -3873,7 +4707,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         }
                       },
                     ),
-                    if (Platform.isAndroid) ...[
+                    if (AppPlatform.isMobile) ...[
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: const Icon(Icons.notifications_active_outlined),
@@ -3884,6 +4718,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       trailing: Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant),
                       onTap: _loaded ? _pickEpisodeNotifInterval : null,
                     ),
+                    ],
+                    if (AppPlatform.isAndroid) ...[
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: const Icon(Icons.battery_saver_outlined),
@@ -3935,6 +4771,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       },
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      secondary: Icon(Icons.new_releases_outlined, color: cs.onSurfaceVariant),
+                      title: Text(l.settingsWhatsNew),
+                      subtitle: Text(l.settingsWhatsNewSubtitle,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                      value: _whatsNewOn,
+                      onChanged: (v) {
+                        setState(() => _whatsNewOn = v);
+                        WhatsNewPrompt.setEnabled(v);
+                      },
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: Icon(Icons.bug_report_outlined, color: cs.onSurfaceVariant),
                       title: Text(l.bugsAndFeatureRequests),
@@ -3955,7 +4803,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       trailing: Icon(Icons.open_in_new_rounded,
                           size: 18, color: cs.onSurfaceVariant),
                       onTap: () => launchUrl(
-                          Uri.parse('https://discord.gg/bwH6hdvzZ4'),
+                          Uri.parse('https://discord.gg/vkEg8w7RUd'),
                           mode: LaunchMode.externalApplication),
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
@@ -4062,6 +4910,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: _showNavHoldDialog,
                     ),
+                    // The page origin is the server and the browser owns TLS, so
+                    // neither a LAN switch nor a certificate override applies.
+                    if (!AppPlatform.isWeb) ...[
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     SwitchListTile(
                       title: Row(children: [
@@ -4134,7 +4985,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         applyTrustAllCerts(v);
                       } : null,
                     ),
-                    if (Platform.isAndroid) ...[
+                    ],
+                    if (AppPlatform.isAndroid) ...[
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       SwitchListTile(
                         title: Row(children: [
@@ -4172,6 +5024,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         } : null,
                       ),
                     ],
+                    if (_bookRequestsOn) ...[
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      ListTile(
+                        leading: Icon(Icons.playlist_add_rounded, color: cs.primary),
+                        title: Text(l.breqTitle),
+                        subtitle: Text(l.breqSettingsSubtitle,
+                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                        trailing: Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5)),
+                        onTap: () => BookRequestsScreen.open(context, openList: true),
+                      ),
+                    ],
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: Icon(Icons.menu_book_rounded, color: cs.primary),
@@ -4184,6 +5047,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       trailing: Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant.withValues(alpha: 0.5)),
                       onTap: _openRmabSheetFromSettings,
                     ),
+                    // Transcription runs on-device; the web build only has a stub.
+                    if (!AppPlatform.isWeb) ...[
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       leading: Icon(Icons.record_voice_over_rounded, color: cs.primary),
@@ -4194,6 +5059,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onTap: () => Navigator.push(context, MaterialPageRoute(
                         builder: (_) => const TranscriptionSettingsScreen())),
                     ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -4338,6 +5204,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
         ],
+      ),
       ),
       ),
       ),
@@ -4641,7 +5508,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _syncUploading = true;
     HapticFeedback.mediumImpact();
     try {
-      final result = await SettingsSyncService().pushIfChanged();
+      final result =
+          await SettingsSyncService().pushIfChanged(ignoreBackoff: true);
       if (!mounted) return;
       await _refreshSyncStatus();
       if (!mounted) return;
@@ -4717,7 +5585,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final userType = auth.isRoot ? l.rootAdmin : auth.isAdmin ? l.admin : l.userFallback;
     final libraryCount = lib.libraries.length;
 
-    showModalBottomSheet(
+    showAdaptiveActionMenu(
+      desktopScrollWrap: false,
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -4728,14 +5597,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Center(child: Container(margin: const EdgeInsets.only(top: 12), width: 36, height: 4,
+            if (!ModalSurface.isDesktopOf(ctx)) Center(child: Container(margin: const EdgeInsets.only(top: 12), width: 36, height: 4,
               decoration: BoxDecoration(color: cs.onSurface.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(2)))),
             const SizedBox(height: 16),
           // Current user info
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(auth.username ?? l.userFallback, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+              Row(children: [
+                Flexible(child: Text(auth.username ?? l.userFallback, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  overflow: TextOverflow.ellipsis)),
+                const SizedBox(width: 8),
+                _serverKindTag(cs, tt, auth.isBookOrbit),
+              ]),
               const SizedBox(height: 6),
               Row(children: [
                 Icon(Icons.dns_rounded, size: 13, color: cs.onSurfaceVariant.withValues(alpha: 0.4)),
@@ -4774,6 +5648,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 12),
           Divider(height: 1, indent: 20, endIndent: 20, color: cs.onSurface.withValues(alpha: 0.06)),
+          if (auth.bookOrbitSignedInWithKey)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+              child: Row(children: [
+                Icon(Icons.vpn_key_rounded, size: 20, color: cs.onSurfaceVariant),
+                const SizedBox(width: 14),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(l.boAccountKeySession, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  Text(BookOrbitApiService.keyIsReadOnly ? l.boAccountKeyReadOnly : l.boAccountKeySessionSubtitle,
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                ])),
+              ]),
+            ),
+          if ((!auth.isBookOrbit || auth.canChangeBookOrbitPassword) && !auth.bookOrbitSignedInWithKey) ...[
           InkWell(
             onTap: () {
               Navigator.pop(ctx);
@@ -4788,12 +5676,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(width: 14),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(l.changePasswordTitle, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                  Text(l.changePasswordSubtitle, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                  Text(auth.isBookOrbit ? l.boChangePasswordSubtitle : l.changePasswordSubtitle,
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
                 ])),
                 Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurfaceVariant),
               ]),
             ),
           ),
+          if (!auth.isBookOrbit)
           InkWell(
             onTap: () {
               Navigator.pop(ctx);
@@ -4815,6 +5705,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           Divider(height: 1, indent: 20, endIndent: 20, color: cs.onSurface.withValues(alpha: 0.06)),
+          ],
+          if (auth.bookOrbitCanMakeApiKeys) ...[
+            InkWell(
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const BookOrbitApiKeysScreen(),
+                ));
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                child: Row(children: [
+                  Icon(Icons.vpn_key_rounded, size: 20, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 14),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(l.boApiKeysTitle, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    Text(l.boAccountApiKeysSubtitle, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                  ])),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurfaceVariant),
+                ]),
+              ),
+            ),
+            Divider(height: 1, indent: 20, endIndent: 20, color: cs.onSurface.withValues(alpha: 0.06)),
+          ],
+          if (auth.bookOrbitAdmin?.email == true) ...[
+            InkWell(
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const BookOrbitEmailScreen(),
+                ));
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                child: Row(children: [
+                  Icon(Icons.forward_to_inbox_rounded, size: 20, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 14),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(l.boEmailTitle, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    Text(l.boEmailSubtitle, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                  ])),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurfaceVariant),
+                ]),
+              ),
+            ),
+            Divider(height: 1, indent: 20, endIndent: 20, color: cs.onSurface.withValues(alpha: 0.06)),
+          ],
+          if (auth.isBookOrbit && (_boAchievementsOn != null || _boNotificationsOn)) ...[
+            if (_boNotificationsOn)
+              InkWell(
+                onTap: () {
+                  Navigator.pop(ctx);
+                  NotificationSettingsSheet.show(context);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  child: Row(children: [
+                    Icon(Icons.notifications_active_rounded, size: 20, color: cs.onSurfaceVariant),
+                    const SizedBox(width: 14),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(l.boNotificationsSettings, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                      Text(l.boNotificationsSettingsIntro, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                    ])),
+                    Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurfaceVariant),
+                  ]),
+                ),
+              ),
+            if (_boAchievementsOn != null)
+              StatefulBuilder(
+                builder: (sheetContext, setSheet) {
+                  Future<void> toggle(bool on) async {
+                    final change = _setAchievementsOn(on);
+                    setSheet(() {});
+                    await change;
+                    if (sheetContext.mounted) setSheet(() {});
+                  }
+                  return InkWell(
+                    onTap: () => toggle(!(_boAchievementsOn ?? true)),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+                      child: Row(children: [
+                        Icon(Icons.emoji_events_rounded, size: 20, color: cs.onSurfaceVariant),
+                        const SizedBox(width: 14),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(l.achievementsSwitch, style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                          Text(l.achievementsSwitchSubtitle, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+                        ])),
+                        Switch(value: _boAchievementsOn ?? true, onChanged: toggle),
+                      ]),
+                    ),
+                  );
+                },
+              ),
+            Divider(height: 1, indent: 20, endIndent: 20, color: cs.onSurface.withValues(alpha: 0.06)),
+          ],
           // Other accounts
           if (otherAccounts.isNotEmpty) ...[
             const SizedBox(height: 4),
@@ -4825,9 +5810,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: cs.onSurfaceVariant.withValues(alpha: 0.4), fontWeight: FontWeight.w600, letterSpacing: 0.5))),
             ),
             ...otherAccounts.map((account) {
-              final shortUrl = account.serverUrl
+              final host = account.serverUrl
                   .replaceAll(RegExp(r'^https?://'), '')
                   .replaceAll(RegExp(r'/+$'), '');
+              final shortUrl = account.backend.isBookOrbit
+                  ? '$host - ${account.backend.displayName}'
+                  : host;
               return InkWell(
                 onTap: () { Navigator.pop(ctx); _switchAccount(context, account); },
                 onLongPress: () { Navigator.pop(ctx); _accountOptions(context, account); },
@@ -5114,3 +6102,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 }
+
+/// The kind of server the account is on, spelled to show where the app's
+/// name comes from: ABS and orb, or abs and BookOrbit's ORB.
+Widget _serverKindTag(ColorScheme cs, TextTheme tt, bool bookOrbit) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: cs.onSurface.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        bookOrbit ? 'absORB' : 'ABSorb',
+        style: tt.labelSmall?.copyWith(
+          color: cs.onSurfaceVariant,
+          fontWeight: FontWeight.w600,
+          fontSize: 9,
+          letterSpacing: 0.4,
+        ),
+      ),
+    );

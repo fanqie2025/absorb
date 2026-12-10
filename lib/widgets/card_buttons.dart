@@ -13,20 +13,25 @@ import '../services/audio_player_service.dart';
 import '../services/bookmark_service.dart';
 import '../services/chromecast_service.dart';
 import '../services/download_service.dart';
+import '../services/ebook_annotation_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/transcription_service.dart';
 import '../services/equalizer_service.dart';
 import '../services/playback_history_service.dart';
+import '../services/narrated_books.dart';
 import '../services/scoped_prefs.dart';
+import '../services/screen_wake.dart';
 import '../services/sleep_timer_service.dart';
 import '../utils/episode_key.dart';
 import 'absorb_slider.dart';
 import 'absorbing_shared.dart';
+import 'adaptive_modal.dart';
 import 'book_detail_sheet.dart';
 import 'bookmark_detail_dialog.dart';
 import 'card_button_config.dart';
 import 'card_chapters_sheet.dart';
 import 'chromecast_button.dart';
+import 'ebook_router.dart';
 import 'episode_detail_sheet.dart';
 import 'episode_list_sheet.dart';
 import 'equalizer_sheet.dart';
@@ -44,6 +49,21 @@ Color _inkAccent(Color accent) =>
     PlayerSettings.einkMode ? Colors.black : accent;
 double _inkAlpha(double normal, double eink) =>
     PlayerSettings.einkMode ? eink : normal;
+
+/// A card button's fill under the Button background setting. Subtle is the
+/// tint at the given strength; Solid lays it over an opaque surface.
+Color _buttonFill(ColorScheme cs, Color tint, double normal, double eink, {bool neutral = false}) =>
+    switch (PlayerSettings.cardButtonFill) {
+      'clear' => Colors.transparent,
+      'solid' => neutral
+          ? cs.surfaceContainerHighest
+          : Color.alphaBlend(tint.withValues(alpha: 0.2), cs.surfaceContainerHighest),
+      _ => tint.withValues(alpha: _inkAlpha(normal, eink)),
+    };
+
+/// A card button's edge; Clear drops it with the fill.
+Color _buttonEdge(Color tint, double normal, double eink) =>
+    PlayerSettings.cardButtonFill == 'clear' ? Colors.transparent : tint.withValues(alpha: _inkAlpha(normal, eink));
 
 /// Wrapper that gives any child a press-down opacity+scale effect.
 class Pressable extends StatefulWidget {
@@ -81,6 +101,25 @@ class _PressableState extends State<Pressable> {
 }
 
 /// Show a toast when the user taps a button that requires active playback.
+/// The card's Keep screen on button: holds the screen while the player is up,
+/// until the app is closed. With the Settings switch on, the button switches
+/// it off for this run only; the next launch follows Settings again.
+void toggleKeepScreenOn(BuildContext context) {
+  final l = AppLocalizations.of(context)!;
+  if (PlayerScreenWake.always) {
+    final off = !PlayerScreenWake.sessionOff.value;
+    PlayerScreenWake.sessionOff.value = off;
+    showOverlayToast(context,
+        off ? l.keepScreenOnOffUntilRestart : l.keepScreenOnUntilClosed,
+        icon: off ? Icons.lightbulb_outline_rounded : Icons.lightbulb_rounded);
+    return;
+  }
+  final on = !PlayerScreenWake.sessionOn.value;
+  PlayerScreenWake.sessionOn.value = on;
+  showOverlayToast(context, on ? l.keepScreenOnUntilClosed : l.keepScreenOnOff,
+      icon: on ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded);
+}
+
 void showInactiveToast(BuildContext context) {
   final l = AppLocalizations.of(context)!;
   showOverlayToast(context, l.startPlayingSomethingFirst,
@@ -135,13 +174,13 @@ class CardWideButton extends StatelessWidget {
         padding: EdgeInsets.symmetric(vertical: vPad),
         decoration: BoxDecoration(
           color: highlighted
-              ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.1, 0.12))
-              : cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+              ? _buttonFill(cs, _inkAccent(accent), 0.1, 0.12)
+              : _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
           borderRadius: BorderRadius.circular(radius),
           border: Border.all(
               color: highlighted
-                  ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.3, 1.0))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+                  ? _buttonEdge(_inkAccent(accent), 0.3, 1.0)
+                  : _buttonEdge(cs.onSurface, 0.08, 0.55)),
         ),
         child: showIconOnly
           ? Center(child: Icon(icon, size: iconSize, color: fgColor))
@@ -166,6 +205,9 @@ class MoreMenuItem extends StatelessWidget {
   final String label;
   final Color accent;
   final bool enabled;
+  // A toggle that is currently on: the pill lights up in the accent so the
+  // state shows before you press it.
+  final bool active;
   final VoidCallback onTap;
 
   const MoreMenuItem({
@@ -173,10 +215,12 @@ class MoreMenuItem extends StatelessWidget {
     required this.icon, required this.label,
     required this.accent, required this.onTap,
     this.enabled = true,
+    this.active = false,
   });
 
   @override Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final ink = _inkAccent(accent);
     // Grid pill: centered icon over a short label, fills its (fixed-height)
     // grid cell. Matches the book menu's quick-actions pills. The loose
     // Flexible lets a long label ellipsise inside the cell at big font scales.
@@ -185,21 +229,28 @@ class MoreMenuItem extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
         decoration: BoxDecoration(
-          color: cs.surfaceContainerHigh,
+          color: active ? ink.withValues(alpha: _inkAlpha(0.18, 0.0)) : cs.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+          border: Border.all(
+            color: active
+                ? ink.withValues(alpha: _inkAlpha(0.6, 1.0))
+                : cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55)),
+            width: active ? 1.5 : 1,
+          ),
         ),
         child: Column(mainAxisSize: MainAxisSize.max, mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(icon, size: 22, color: enabled
-              ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.85, 1.0))
+              ? ink.withValues(alpha: _inkAlpha(active ? 1.0 : 0.85, 1.0))
               : cs.onSurface.withValues(alpha: _inkAlpha(0.24, 0.85))),
           const SizedBox(height: 7),
           Flexible(child: Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: enabled
-                  ? cs.onSurface.withValues(alpha: _inkAlpha(0.85, 1.0))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.24, 0.85)),
-              fontSize: 11, fontWeight: FontWeight.w500, height: 1.15))),
+              color: !enabled
+                  ? cs.onSurface.withValues(alpha: _inkAlpha(0.24, 0.85))
+                  : active
+                      ? ink
+                      : cs.onSurface.withValues(alpha: _inkAlpha(0.85, 1.0)),
+              fontSize: 11, fontWeight: active ? FontWeight.w700 : FontWeight.w500, height: 1.15))),
         ]),
       ),
     );
@@ -252,12 +303,12 @@ class CardSleepButtonInline extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: active
-                  ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.1, 0.12))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+                  ? _buttonFill(cs, _inkAccent(accent), 0.1, 0.12)
+                  : _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
               borderRadius: BorderRadius.circular(radius),
               border: Border.all(color: active
-                  ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.3, 1.0))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+                  ? _buttonEdge(_inkAccent(accent), 0.3, 1.0)
+                  : _buttonEdge(cs.onSurface, 0.08, 0.55)),
             ),
             child: Stack(children: [
               if (active && isTime)
@@ -361,12 +412,12 @@ class CardDownloadButtonInline extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: downloaded
-                  ? dlGreen.withValues(alpha: _inkAlpha(0.1, 0.12))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+                  ? _buttonFill(cs, dlGreen, 0.1, 0.12)
+                  : _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
               borderRadius: BorderRadius.circular(radius),
               border: Border.all(color: downloaded
-                  ? dlGreen.withValues(alpha: _inkAlpha(0.3, 0.9))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+                  ? _buttonEdge(dlGreen, 0.3, 0.9)
+                  : _buttonEdge(cs.onSurface, 0.08, 0.55)),
             ),
             child: Stack(children: [
               if (downloading)
@@ -491,9 +542,9 @@ class _CardBookmarkButtonInlineState extends State<CardBookmarkButtonInline> {
       child: Container(
         padding: EdgeInsets.symmetric(vertical: vPad),
         decoration: BoxDecoration(
-          color: cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+          color: _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+          border: Border.all(color: _buttonEdge(cs.onSurface, 0.08, 0.55)),
         ),
         child: cp || widget.iconsOnly
           ? Center(child: Icon(Icons.bookmark_outline_rounded, size: iconSz, color: cs.onSurfaceVariant))
@@ -538,12 +589,10 @@ class _CardBookmarkButtonInlineState extends State<CardBookmarkButtonInline> {
   }
 
   void _showBookmarks(BuildContext context) {
-    showModalBottomSheet(
-      context: context, backgroundColor: Colors.transparent, isScrollControlled: true, useSafeArea: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        initialChildSize: 0.6, minChildSize: 0.05, snap: true, maxChildSize: 0.9, expand: false,
-        builder: (ctx, sc) => SimpleBookmarkSheet(itemId: widget.itemId, episodeId: widget.episodeId, player: widget.player, accent: widget.accent, scrollController: sc, onChanged: _loadCount),
-      ),
+    showAdaptiveSheetDialog(
+      context: context, widthClass: DialogWidthClass.action, backgroundColor: Colors.transparent, useSafeArea: true,
+      initialChildSize: 0.6, minChildSize: 0.05, snap: true, maxChildSize: 0.9, expand: false,
+      builder: (ctx, sc) => SimpleBookmarkSheet(itemId: widget.itemId, episodeId: widget.episodeId, player: widget.player, accent: widget.accent, scrollController: sc, onChanged: _loadCount),
     );
   }
 }
@@ -557,7 +606,8 @@ class CardSpeedButtonInline extends StatefulWidget {
   final bool compact;
   final bool iconsOnly;
   final String? itemId;
-  const CardSpeedButtonInline({super.key, required this.player, required this.accent, required this.isActive, this.large = false, this.compact = false, this.iconsOnly = false, this.itemId});
+  final String? libraryId;
+  const CardSpeedButtonInline({super.key, required this.player, required this.accent, required this.isActive, this.large = false, this.compact = false, this.iconsOnly = false, this.itemId, this.libraryId});
 
   @override State<CardSpeedButtonInline> createState() => _CardSpeedButtonInlineState();
 }
@@ -581,7 +631,7 @@ class _CardSpeedButtonInlineState extends State<CardSpeedButtonInline> {
   Future<void> _loadSavedSpeed() async {
     if (widget.itemId == null) return;
     final bookSpeed = await PlayerSettings.getBookSpeed(widget.itemId!);
-    final speed = bookSpeed ?? await PlayerSettings.getDefaultSpeed();
+    final speed = bookSpeed ?? await PlayerSettings.defaultSpeedFor(libraryId: widget.libraryId);
     if (mounted && speed != _savedSpeed) setState(() => _savedSpeed = speed);
   }
 
@@ -620,16 +670,16 @@ class _CardSpeedButtonInlineState extends State<CardSpeedButtonInline> {
         }
         return Pressable(
           onTap: () {
-            showModalBottomSheet(context: context, backgroundColor: Colors.transparent,
+            showAdaptiveActionMenu(context: context, backgroundColor: Colors.transparent,
               useSafeArea: true,
-              builder: (ctx) => CardSpeedSheet(player: widget.player, accent: widget.accent, itemId: widget.itemId));
+              builder: (ctx) => CardSpeedSheet(player: widget.player, accent: widget.accent, itemId: widget.itemId, libraryId: widget.libraryId));
           },
           child: Container(
             height: h,
             decoration: BoxDecoration(
-              color: cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+              color: _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
               borderRadius: BorderRadius.circular(radius),
-              border: Border.all(color: cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+              border: Border.all(color: _buttonEdge(cs.onSurface, 0.08, 0.55)),
             ),
             child: content,
           ),
@@ -810,8 +860,8 @@ class _CardSkipSheetState extends State<CardSkipSheet> {
 // ─── SPEED SHEET ─────────────────────────────────────────────
 
 class CardSpeedSheet extends StatefulWidget {
-  final AudioPlayerService player; final Color accent; final String? itemId;
-  const CardSpeedSheet({super.key, required this.player, required this.accent, this.itemId});
+  final AudioPlayerService player; final Color accent; final String? itemId; final String? libraryId;
+  const CardSpeedSheet({super.key, required this.player, required this.accent, this.itemId, this.libraryId});
   @override State<CardSpeedSheet> createState() => _CardSpeedSheetState();
 }
 
@@ -858,7 +908,7 @@ class _CardSpeedSheetState extends State<CardSpeedSheet> {
   Future<void> _loadSavedSpeed() async {
     if (widget.itemId == null) return;
     final bookSpeed = await PlayerSettings.getBookSpeed(widget.itemId!);
-    final speed = bookSpeed ?? await PlayerSettings.getDefaultSpeed();
+    final speed = bookSpeed ?? await PlayerSettings.defaultSpeedFor(libraryId: widget.libraryId);
     if (mounted) setState(() => _speed = (speed * 20).round() / 20.0);
   }
   void _setSpeed(double v) {
@@ -961,7 +1011,9 @@ class _CardSpeedSheetState extends State<CardSpeedSheet> {
 
 class SimpleBookmarkSheet extends StatefulWidget {
   final String itemId; final String? episodeId; final AudioPlayerService player; final Color accent; final ScrollController scrollController; final VoidCallback onChanged;
-  const SimpleBookmarkSheet({super.key, required this.itemId, this.episodeId, required this.player, required this.accent, required this.scrollController, required this.onChanged});
+  /// Off inside the reader, which lists its own highlights.
+  final bool showHighlights;
+  const SimpleBookmarkSheet({super.key, required this.itemId, this.episodeId, required this.player, required this.accent, required this.scrollController, required this.onChanged, this.showHighlights = true});
 
   /// Storage key: 'showId-episodeId' for a podcast episode, the item id for a
   /// book. [itemId] stays the library item for anything the server answers.
@@ -971,17 +1023,24 @@ class SimpleBookmarkSheet extends StatefulWidget {
 
 class _SimpleBookmarkSheetState extends State<SimpleBookmarkSheet> {
   List<Bookmark>? _bookmarks;
+  // The book's ebook highlights, for a book with an ebook beside its audio or
+  // one that reads itself aloud.
+  List<EbookAnnotation> _highlights = const [];
+  bool _onHighlights = false;
   String _sort = 'newest';
   bool _speedAdjustedTime = true;
   double _savedSpeed = 1.0;
   @override void initState() {
     super.initState();
     _loadSort();
+    if (widget.showHighlights && widget.episodeId == null) _loadHighlights();
     PlayerSettings.getSpeedAdjustedTime().then((v) {
       if (mounted && v != _speedAdjustedTime) setState(() => _speedAdjustedTime = v);
     });
     PlayerSettings.getBookSpeed(widget.itemId).then((s) async {
-      final speed = s ?? await PlayerSettings.getDefaultSpeed();
+      final speed = s ??
+          await PlayerSettings.defaultSpeedFor(
+              libraryId: context.read<LibraryProvider>().libraryIdOf(widget.itemId, episodeId: widget.episodeId));
       if (mounted && speed != _savedSpeed) setState(() => _savedSpeed = speed);
     });
   }
@@ -1019,6 +1078,80 @@ class _SimpleBookmarkSheetState extends State<SimpleBookmarkSheet> {
     widget.onChanged();
   }
 
+  Future<void> _loadHighlights() async {
+    final all = await EbookAnnotationService().getAnnotations(widget.itemId);
+    final highlights = all.where((a) => a.type == AnnotationType.highlight).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    if (!mounted) return;
+    setState(() {
+      _highlights = highlights;
+      if (highlights.isEmpty) _onHighlights = false;
+    });
+  }
+
+  Future<void> _openHighlight(EbookAnnotation highlight) async {
+    await openHighlightInReader(context, itemId: widget.itemId, cfi: highlight.cfi);
+    // Highlights added, recolored or removed while reading.
+    if (mounted) await _loadHighlights();
+  }
+
+  Widget _tab(String label, bool selected, VoidCallback onTap) {
+    final cs = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? widget.accent.withValues(alpha: 0.15) : Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Text(label, style: Theme.of(context).textTheme.titleSmall?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: selected ? widget.accent : cs.onSurfaceVariant,
+        )),
+      ),
+    );
+  }
+
+  Widget _highlightList(TextTheme tt, ColorScheme cs, AppLocalizations l) => ListView.builder(
+    controller: widget.scrollController, padding: const EdgeInsets.only(bottom: 24), itemCount: _highlights.length,
+    itemBuilder: (ctx, i) {
+      final h = _highlights[i];
+      final hex = (h.color ?? HighlightColor.yellow).hex;
+      final created = h.createdAt;
+      final date = l.backupDateFormat(created.month, created.day, created.year);
+      final chapter = h.chapter;
+      final meta = chapter != null && chapter.isNotEmpty ? l.highlightsMeta(chapter, date) : date;
+      final hasNote = h.note != null && h.note!.isNotEmpty;
+      return InkWell(
+        onTap: () => _openHighlight(h),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Container(
+            padding: const EdgeInsets.only(left: 10),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: Color(int.parse('FF${hex.substring(1)}', radix: 16)), width: 3)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(h.selectedText ?? '', maxLines: 4, overflow: TextOverflow.ellipsis, style: tt.bodyMedium),
+              if (hasNote) ...[
+                const SizedBox(height: 4),
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(Icons.sticky_note_2_outlined, size: 14, color: cs.onSurfaceVariant.withValues(alpha: 0.7)),
+                  const SizedBox(width: 4),
+                  Expanded(child: Text(h.note!, maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant))),
+                ]),
+              ],
+              const SizedBox(height: 4),
+              Text(meta, style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant)),
+            ]),
+          ),
+        ),
+      );
+    },
+  );
+
   @override Widget build(BuildContext context) {
     final tt = Theme.of(context).textTheme;
     final cs = Theme.of(context).colorScheme;
@@ -1033,7 +1166,7 @@ class _SimpleBookmarkSheetState extends State<SimpleBookmarkSheet> {
         Padding(padding: const EdgeInsets.symmetric(vertical: 12),
           child: Container(width: 40, height: 4, decoration: BoxDecoration(color: cs.onSurface.withValues(alpha: 0.24), borderRadius: BorderRadius.circular(2)))),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Row(children: [
-          GestureDetector(
+          if (_onHighlights) const SizedBox(width: 36) else GestureDetector(
             onTap: () {
               final next = _sort == 'newest' ? 'position'
                   : _sort == 'position' ? 'position_desc'
@@ -1059,16 +1192,24 @@ class _SimpleBookmarkSheetState extends State<SimpleBookmarkSheet> {
             ),
           ),
           const Spacer(),
-          Text(l.bookmarks, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+          if (_highlights.isEmpty)
+            Text(l.bookmarks, style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w600))
+          else ...[
+            _tab(l.bookmarksTabBookmarks, !_onHighlights, () => setState(() => _onHighlights = false)),
+            const SizedBox(width: 6),
+            _tab(l.bookmarksTabHighlights, _onHighlights, () => setState(() => _onHighlights = true)),
+          ],
           const Spacer(),
-          GestureDetector(onTap: () => _addBookmark(), child: Container(
+          if (_onHighlights) const SizedBox(width: 36) else GestureDetector(onTap: () => _addBookmark(), child: Container(
             width: 36, height: 36,
             decoration: BoxDecoration(color: widget.accent.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)),
             child: Icon(Icons.add_rounded, color: widget.accent, size: 20),
           )),
         ])),
         const SizedBox(height: 8),
-        Expanded(child: _bookmarks == null
+        Expanded(child: _onHighlights
+            ? _highlightList(tt, cs, l)
+            : _bookmarks == null
             ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
             : _bookmarks!.isEmpty
                 ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1085,7 +1226,7 @@ class _SimpleBookmarkSheetState extends State<SimpleBookmarkSheet> {
                       final hasNote = bm.note != null && bm.note!.isNotEmpty;
                       return InkWell(
                         onTap: () async {
-                          final result = await showModalBottomSheet<BookmarkDetailResult>(
+                          final result = await showAdaptiveActionMenu<BookmarkDetailResult>(
                             context: ctx,
                             isScrollControlled: true,
                             showDragHandle: true,
@@ -1659,6 +1800,7 @@ class CardActionDelegate {
   final Map<String, dynamic> item;
   final String itemId;
   final String? episodeId;
+  final String? libraryId;
   final bool isPodcastEpisode;
   final String title;
   final String? author;
@@ -1676,6 +1818,7 @@ class CardActionDelegate {
   final bool iconsOnly;
   final bool moreInline;
   final List<String> buttonOrder;
+  final bool showChaptersAction;
   final VoidCallback removeFromAbsorbing;
   final VoidCallback? onRemoveExtra;
   final void Function(List<String>, int) onReorder;
@@ -1693,6 +1836,7 @@ class CardActionDelegate {
     required this.item,
     required this.itemId,
     this.episodeId,
+    this.libraryId,
     this.isPodcastEpisode = false,
     required this.title,
     this.author,
@@ -1710,6 +1854,7 @@ class CardActionDelegate {
     this.iconsOnly = false,
     this.moreInline = false,
     required this.buttonOrder,
+    this.showChaptersAction = true,
     required this.removeFromAbsorbing,
     this.onRemoveExtra,
     required this.onReorder,
@@ -1724,6 +1869,21 @@ class CardActionDelegate {
       isEbookEpub && episodeId == null && onReadAlongTap != null;
 
   Map<String, dynamic> get _media => item['media'] as Map<String, dynamic>? ?? {};
+
+  /// A book whose audio is its EPUB's narration: Read already opens on the
+  /// sentence being heard, so Find in ebook would be the same button twice.
+  bool get _narratedEbook {
+    if (episodeId != null) return false;
+    if (NarratedBooks.contains(itemId) || _media['narration'] != null) return true;
+    // A BookOrbit card's book can arrive without its files; the narration
+    // looked up when it played or opened says so either way.
+    final api = context.read<AuthProvider>().apiService;
+    return api is BookOrbitApiService && api.knownNarrated(itemId);
+  }
+
+  /// The saved button order, less what this book has no use for.
+  List<String> get _shownOrder =>
+      _narratedEbook ? buttonOrder.where((id) => id != 'findinebook').toList() : buttonOrder;
 
   /// Which episode the bookmark surfaces belong to. A card that knows its own
   /// episode wins; an active podcast card falls back to what is playing.
@@ -1824,9 +1984,29 @@ class CardActionDelegate {
     7: [3, 4], 8: [4, 4], 9: [3, 3, 3],
   };
 
-  List<Widget> buildButtonGrid(Color accent, TextTheme tt) {
+  static List<int> _balancedRows(int count, int maxPerRow) {
+    final rowCount = (count / maxPerRow).ceil();
+    final baseSize = count ~/ rowCount;
+    final largerRows = count % rowCount;
+    return <int>[
+      for (int row = 0; row < rowCount; row++)
+        row < rowCount - largerRows ? baseSize : baseSize + 1,
+    ];
+  }
+
+  List<Widget> buildButtonGrid(
+    Color accent,
+    TextTheme tt, {
+    bool showAll = false,
+  }) {
     final count = visibleButtonCount;
-    final ids = buttonOrder.take(count).toList();
+    final order = _shownOrder;
+    final ids = order
+        .take(showAll ? order.length : count)
+        .where((id) => !showAll || id != '_more')
+        .where((id) => !showAll || buttonDefById(id) != null)
+        .where((id) => showChaptersAction || id != 'chapters')
+        .toList();
     final n = ids.length;
     if (n == 0) return [];
 
@@ -1834,7 +2014,9 @@ class CardActionDelegate {
     final short = iconsOnly || n >= 3;
 
     final table = iconsOnly ? _iconRows : _labelRows;
-    final rowSizes = table[n] ?? _labelRows[n] ?? [n];
+    final rowSizes = showAll
+        ? _balancedRows(n, iconsOnly ? 5 : 3)
+        : table[n] ?? _labelRows[n] ?? [n];
 
     final rows = <Widget>[];
     int offset = 0;
@@ -1847,9 +2029,25 @@ class CardActionDelegate {
       Widget row = Row(children: [
         for (int c = 0; c < rowSlots.length; c++) ...[
           if (c > 0) const SizedBox(width: 8),
-          Expanded(child: rowSlots[c] == '_more'
-              ? _buildInlineMoreButton(accent, compact: compact, short: short)
-              : buildCardButton(rowSlots[c], accent, tt, compact: compact, short: short, iconsOnly: iconsOnly)),
+          Expanded(
+            child: KeyedSubtree(
+              key: ValueKey('card-action-${rowSlots[c]}'),
+              child: rowSlots[c] == '_more'
+                  ? _buildInlineMoreButton(
+                      accent,
+                      compact: compact,
+                      short: short,
+                    )
+                  : buildCardButton(
+                      rowSlots[c],
+                      accent,
+                      tt,
+                      compact: compact,
+                      short: short,
+                      iconsOnly: iconsOnly,
+                    ),
+            ),
+          ),
         ],
       ]);
 
@@ -1886,12 +2084,12 @@ class CardActionDelegate {
             padding: EdgeInsets.symmetric(vertical: vPad),
             decoration: BoxDecoration(
               color: castActive
-                  ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.1, 0.12))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.06, 0.03)),
+                  ? _buttonFill(cs, _inkAccent(accent), 0.1, 0.12)
+                  : _buttonFill(cs, cs.onSurface, 0.06, 0.03, neutral: true),
               borderRadius: BorderRadius.circular(radius),
               border: Border.all(color: castActive
-                  ? _inkAccent(accent).withValues(alpha: _inkAlpha(0.3, 1.0))
-                  : cs.onSurface.withValues(alpha: _inkAlpha(0.08, 0.55))),
+                  ? _buttonEdge(_inkAccent(accent), 0.3, 1.0)
+                  : _buttonEdge(cs.onSurface, 0.08, 0.55)),
             ),
             child: iconsOnly
               ? Center(child: Icon(moreIcon, size: iconSz, color: iconColor))
@@ -1934,7 +2132,7 @@ class CardActionDelegate {
         return CardWideButton(
           icon: Icons.speed_rounded, label: l.speed,
           accent: accent, isActive: isPlaybackActive, large: large, compact: compact, iconsOnly: iconsOnly,
-          child: CardSpeedButtonInline(player: player, accent: accent, isActive: isActive, large: large, compact: compact, iconsOnly: iconsOnly, itemId: itemId),
+          child: CardSpeedButtonInline(player: player, accent: accent, isActive: isActive, large: large, compact: compact, iconsOnly: iconsOnly, itemId: itemId, libraryId: libraryId),
         );
       case 'sleep':
         return CardWideButton(
@@ -2046,6 +2244,17 @@ class CardActionDelegate {
           accent: accent, isActive: true, alwaysEnabled: true, large: large, compact: compact, iconsOnly: iconsOnly,
           onTap: () => openCarMode(context),
         );
+      case 'wake':
+        return ValueListenableBuilder<bool>(
+          valueListenable: PlayerScreenWake.wanted,
+          builder: (_, on, __) => CardWideButton(
+            icon: on ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded,
+            label: l.keepScreenOn,
+            accent: accent, isActive: true, alwaysEnabled: true, large: large, compact: compact, iconsOnly: iconsOnly,
+            highlighted: on,
+            onTap: () => toggleKeepScreenOn(context),
+          ),
+        );
       case 'notes':
         return CardWideButton(
           icon: Icons.note_rounded, label: l.notes,
@@ -2120,8 +2329,8 @@ class CardActionDelegate {
           enabled: true,
           onTap: () {
             Navigator.pop(ctx);
-            showModalBottomSheet(context: context, backgroundColor: Colors.transparent, useSafeArea: true,
-              builder: (_) => CardSpeedSheet(player: player, accent: accent, itemId: itemId));
+            showAdaptiveActionMenu(context: context, backgroundColor: Colors.transparent, useSafeArea: true,
+              builder: (_) => CardSpeedSheet(player: player, accent: accent, itemId: itemId, libraryId: libraryId));
           },
         );
       case 'sleep':
@@ -2149,11 +2358,9 @@ class CardActionDelegate {
           enabled: isPlaybackActive,
           onTap: () {
             Navigator.pop(ctx);
-            showModalBottomSheet(context: context, backgroundColor: Colors.transparent, isScrollControlled: true, useSafeArea: true,
-              builder: (_) => DraggableScrollableSheet(
-                initialChildSize: 0.6, minChildSize: 0.05, snap: true, maxChildSize: 0.9, expand: false,
-                builder: (_, sc) => SimpleBookmarkSheet(itemId: itemId, episodeId: _bookmarkEpisodeId, player: player, accent: accent, scrollController: sc, onChanged: () {}),
-              ),
+            showAdaptiveSheetDialog(context: context, widthClass: DialogWidthClass.action, backgroundColor: Colors.transparent, useSafeArea: true,
+              initialChildSize: 0.6, minChildSize: 0.05, snap: true, maxChildSize: 0.9, expand: false,
+              builder: (_, sc) => SimpleBookmarkSheet(itemId: itemId, episodeId: _bookmarkEpisodeId, player: player, accent: accent, scrollController: sc, onChanged: () {}),
             );
           },
         );
@@ -2210,6 +2417,15 @@ class CardActionDelegate {
         return MoreMenuItem(
           icon: Icons.directions_car_rounded, label: l.carModeTitle, accent: accent,
           onTap: () { Navigator.pop(ctx); openCarMode(context); },
+        );
+      case 'wake':
+        final wakeOn = PlayerScreenWake.wanted.value;
+        return MoreMenuItem(
+          icon: wakeOn ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded,
+          label: wakeOn ? l.keepScreenOnActive : l.keepScreenOn,
+          accent: accent,
+          active: wakeOn,
+          onTap: () { Navigator.pop(ctx); toggleKeepScreenOn(context); },
         );
       case 'notes':
         return MoreMenuItem(
@@ -2315,9 +2531,14 @@ class CardActionDelegate {
 
   void showMoreMenu(Color accent, TextTheme tt) {
     final count = visibleButtonCount;
-    final overflowIds = buttonOrder.skip(count).where((id) => id != '_more').toList();
-    showModalBottomSheet(
+    final overflowIds = _shownOrder
+        .skip(count)
+        .where((id) => id != '_more' && (showChaptersAction || id != 'chapters'))
+        .toList();
+    showAdaptiveActionMenu(
       context: context,
+      desktopWidth: 520,
+      desktopScrollWrap: false,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => MoreMenuSheet(
@@ -2365,7 +2586,7 @@ class CardActionDelegate {
     final auth = ctx.read<AuthProvider>();
     final api = auth.apiService;
     if (cast.isCasting && cast.castingItemId == itemId) {
-      showModalBottomSheet(
+      showAdaptiveActionMenu(
         context: ctx,
         backgroundColor: Theme.of(ctx).bottomSheetTheme.backgroundColor,
         shape: const RoundedRectangleBorder(
@@ -2379,6 +2600,7 @@ class CardActionDelegate {
           api: api, itemId: itemId, title: title, author: author ?? '',
           coverUrl: coverUrl, totalDuration: duration, chapters: chapters,
           episodeId: episodeId ?? player.currentEpisodeId,
+          libraryId: libraryId,
         );
       }
     } else {
@@ -2499,29 +2721,27 @@ void showPlaybackHistorySheet(
           (episodeId == null ||
               resolvedPlayer.currentEpisodeId == episodeId));
   final theme = Theme.of(context);
-  showModalBottomSheet(
+  showAdaptiveSheetDialog(
     context: context,
-    isScrollControlled: true,
+    widthClass: DialogWidthClass.action,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.6,
-      minChildSize: 0.05,
-      snap: true,
-      maxChildSize: 0.9,
-      builder: (_, scrollController) => _PlaybackHistoryBody(
-        itemId: itemId,
-        episodeId: episodeId,
-        api: context.read<AuthProvider>().apiService,
-        accent: accent ?? theme.colorScheme.primary,
-        tt: textTheme ?? theme.textTheme,
-        isActive: resolvedIsActive,
-        player: resolvedPlayer,
-        parentCtx: context,
-        scrollController: scrollController,
-        initialTab: initialTab,
-      ),
+    expand: false,
+    initialChildSize: 0.6,
+    minChildSize: 0.05,
+    snap: true,
+    maxChildSize: 0.9,
+    builder: (_, scrollController) => _PlaybackHistoryBody(
+      itemId: itemId,
+      episodeId: episodeId,
+      api: context.read<AuthProvider>().apiService,
+      accent: accent ?? theme.colorScheme.primary,
+      tt: textTheme ?? theme.textTheme,
+      isActive: resolvedIsActive,
+      player: resolvedPlayer,
+      parentCtx: context,
+      scrollController: scrollController,
+      initialTab: initialTab,
     ),
   );
 }
@@ -2580,7 +2800,9 @@ class _PlaybackHistorySheetBodyState extends State<_PlaybackHistoryBody>
       if (mounted && v != _speedAdjustedTime) setState(() => _speedAdjustedTime = v);
     });
     PlayerSettings.getBookSpeed(widget.itemId).then((s) async {
-      final speed = s ?? await PlayerSettings.getDefaultSpeed();
+      final speed = s ??
+          await PlayerSettings.defaultSpeedFor(
+              libraryId: context.read<LibraryProvider>().libraryIdOf(widget.itemId, episodeId: widget.episodeId));
       if (mounted && speed != _savedSpeed) setState(() => _savedSpeed = speed);
     });
     _selectedTab = widget.initialTab.index;
@@ -2874,14 +3096,31 @@ class _PlaybackHistorySheetBodyState extends State<_PlaybackHistoryBody>
             showRetry: widget.api != null,
           );
         }
+        final add = widget.episodeId == null
+            ? Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _addSession,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: Text(l.sessionAdd),
+                  ),
+                ),
+              )
+            : null;
         if (sessions.isEmpty) {
-          return _serverMessage(l.historyNoServerSessions, l, cs);
+          return Column(children: [
+            if (add != null) Padding(padding: const EdgeInsets.fromLTRB(20, 12, 20, 0), child: add),
+            Expanded(child: _serverMessage(l.historyNoServerSessions, l, cs)),
+          ]);
         }
 
         return ListView(
           controller: widget.scrollController,
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           children: [
+            ?add,
             for (final session in sessions)
               ListeningSessionCard(
                 session: session,
@@ -2893,11 +3132,112 @@ class _PlaybackHistorySheetBodyState extends State<_PlaybackHistoryBody>
     );
   }
 
+  /// Logs listening done away from the app, to catch a book's listening
+  /// time up on the server.
+  Future<void> _addSession() async {
+    final api = widget.api;
+    if (api == null) return;
+    final l = AppLocalizations.of(context)!;
+    final now = DateTime.now();
+    var day = DateTime(now.year, now.month, now.day);
+    var start = TimeOfDay.fromDateTime(now.subtract(const Duration(hours: 1)));
+    final hoursCtrl = TextEditingController(text: '1');
+    final minutesCtrl = TextEditingController(text: '0');
+    String two(int v) => v.toString().padLeft(2, '0');
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialog) => AlertDialog(
+          scrollable: true,
+          title: Text(l.sessionAdd),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(l.statsScreenListened, style: Theme.of(dialogCtx).textTheme.labelLarge),
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: hoursCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(labelText: l.statsHoursUnit, border: const OutlineInputBorder()),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: minutesCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(labelText: l.statsMinutesUnit, border: const OutlineInputBorder()),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 12),
+            Row(children: [
+              Text(l.sessionDayLabel, style: Theme.of(dialogCtx).textTheme.bodyMedium),
+              const Spacer(),
+              TextButton.icon(
+                icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                label: Text('${day.year}-${two(day.month)}-${two(day.day)}'),
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: dialogCtx,
+                    initialDate: day,
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime.now(),
+                  );
+                  if (picked != null) setDialog(() => day = DateTime(picked.year, picked.month, picked.day));
+                },
+              ),
+            ]),
+            Row(children: [
+              Text(l.sessionStartLabel, style: Theme.of(dialogCtx).textTheme.bodyMedium),
+              const Spacer(),
+              TextButton.icon(
+                icon: const Icon(Icons.schedule_rounded, size: 16),
+                label: Text(start.format(dialogCtx)),
+                onPressed: () async {
+                  final picked = await showTimePicker(context: dialogCtx, initialTime: start);
+                  if (picked != null) setDialog(() => start = picked);
+                },
+              ),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: Text(l.cancel)),
+            FilledButton(onPressed: () => Navigator.pop(dialogCtx, true), child: Text(l.save)),
+          ],
+        ),
+      ),
+    );
+    final h = int.tryParse(hoursCtrl.text.trim()) ?? 0;
+    final m = int.tryParse(minutesCtrl.text.trim()) ?? 0;
+    hoursCtrl.dispose();
+    minutesCtrl.dispose();
+    final seconds = (h < 0 ? 0 : h) * 3600 + (m < 0 ? 0 : m) * 60;
+    if (saved != true || !mounted || seconds <= 0) return;
+
+    var startedAt = DateTime(day.year, day.month, day.day, start.hour, start.minute);
+    final latest = DateTime.now().subtract(Duration(seconds: seconds));
+    if (startedAt.isAfter(latest)) startedAt = latest;
+    final ok = await api.addListeningSession(itemId: widget.itemId, startedAt: startedAt, seconds: seconds);
+    if (!mounted) return;
+    showOverlayToast(
+      context,
+      ok ? l.sessionAdded : l.sessionAddFailed,
+      icon: ok ? Icons.check_rounded : Icons.error_outline_rounded,
+    );
+    if (ok) setState(() => _serverFuture = _fetchServerSessions());
+  }
+
   Future<void> _showServerSessionDetails(
     Map<String, dynamic> session,
   ) async {
-    final changed = await showModalBottomSheet<bool>(
+    final changed = await showAdaptiveActionMenu<bool>(
       context: context,
+      desktopWidth: 520,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => SessionDetailsSheet(

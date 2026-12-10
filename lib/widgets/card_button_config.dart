@@ -1,8 +1,8 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../services/chromecast_service.dart';
 import '../services/wording.dart';
+import '../utils/app_platform.dart';
 
 class CardButtonDef {
   final String id;
@@ -39,6 +39,8 @@ String localizedCardButtonLabel(AppLocalizations l, CardButtonDef def) {
       return l.carModeTitle;
     case 'notes':
       return l.notes;
+    case 'wake':
+      return l.keepScreenOn;
     case 'download':
       return l.download;
     case 'ebook':
@@ -58,10 +60,16 @@ String localizedCardButtonLabel(AppLocalizations l, CardButtonDef def) {
 /// - F-Droid (GMS-free): Chromecast needs Google Play Services, so the stub
 ///   service reports castSupported=false and the button is dropped entirely.
 final Set<String> _hiddenButtons = {
-  if (Platform.isIOS) 'cast',
+  if (AppPlatform.lacksPhonePlugins || AppPlatform.isIOS) 'cast',
   if (!ChromecastService.castSupported) 'cast',
   // AirPlay is iOS-only (Chromecast covers Android).
-  if (!Platform.isIOS) 'airplay',
+  if (AppPlatform.lacksPhonePlugins || !AppPlatform.isIOS) 'airplay',
+  if (AppPlatform.lacksPhonePlugins) ...{
+    'car',
+    'download',
+    'equalizer',
+  },
+  if (AppPlatform.isWeb) 'ebook',
 };
 
 const _allCardButtons = [
@@ -77,6 +85,7 @@ const _allCardButtons = [
   CardButtonDef('remove', 'Remove from Absorbing', Icons.remove_circle_outline_rounded),
   CardButtonDef('car', 'Car Mode', Icons.directions_car_rounded),
   CardButtonDef('notes', 'Notes', Icons.note_rounded),
+  CardButtonDef('wake', 'Keep screen on', Icons.lightbulb_outline_rounded),
   CardButtonDef('download', 'Download', Icons.download_outlined),
   CardButtonDef('ebook', 'Read', Icons.menu_book_rounded),
   CardButtonDef('findinebook', 'Find position in ebook', Icons.manage_search_rounded),
