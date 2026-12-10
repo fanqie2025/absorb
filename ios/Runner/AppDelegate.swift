@@ -19,7 +19,9 @@ import UserNotifications
 
 let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadlessExecution: true)
 
-  // MARK: - Diagnostic crash capture
+@main
+@objc class AppDelegate: FlutterAppDelegate {
+  // MARK: - Diagnostic crash capture (dsh-test build only)
   static var crashFd: Int32 = -1
 
   static func installCrashHandlers() {
@@ -27,21 +29,18 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     let path = (docs as NSString).appendingPathComponent("absorb_crash.txt")
     crashFd = open(path, O_CREAT | O_WRONLY | O_APPEND, 0o644)
     NSSetUncaughtExceptionHandler { ex in
-      let text = "=== NSException \(ex.name.rawValue): \(ex.reason ?? "nil")" + nl + ex.callStackSymbols.joined(separator: nl) + nl + nl
+      let text = "=== NSException \(ex.name.rawValue): \(ex.reason ?? "nil")\n" + ex.callStackSymbols.joined(separator: "\n") + "\n\n"
       if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
     }
     for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
       signal(sig) { s in
-        let text = "=== signal \(s) at \(Date())" + nl + Thread.callStackSymbols.joined(separator: nl) + nl + nl
+        let text = "=== signal \(s) at \(Date())\n" + Thread.callStackSymbols.joined(separator: "\n") + "\n\n"
         if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
         signal(s, SIG_DFL)
         raise(s)
       }
     }
   }
-
-@main
-@objc class AppDelegate: FlutterAppDelegate {
   private var widgetChannel: FlutterMethodChannel?
   private var volumeKeysChannel: FlutterMethodChannel?
   private var backgroundChannel: FlutterMethodChannel?
