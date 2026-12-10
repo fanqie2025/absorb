@@ -629,8 +629,12 @@ final class AbsorbAudioEngine: NSObject {
   }
 
   private func handleItemEnd(_ endedItem: AVPlayerItem?) {
+    emit("[Engine] item end: entered idx=\(trackIndex) queued=\(queuedTracks.count)")
     // The queue already moved on to the next file.
-    guard let endedItem = endedItem, endedItem === currentItem else { return }
+    guard let endedItem = endedItem, endedItem === currentItem else {
+      emit("[Engine] item end: stale ignored")
+      return
+    }
     let nextTrack = trackIndex + 1
     if nextTrack < trackUrls.count {
       if queuedTracks.contains(where: { $0.index == nextTrack }) {
@@ -669,23 +673,33 @@ final class AbsorbAudioEngine: NSObject {
 
   /// The player moved on to a queued file at the end of the last one.
   private func handleQueueAdvance() {
+    emit("[Engine] advance: entered")
     guard let item = player.currentItem, item !== currentItem,
-          let position = queuedTracks.firstIndex(where: { $0.item === item }) else { return }
+          let position = queuedTracks.firstIndex(where: { $0.item === item }) else {
+      emit("[Engine] advance: ignored queued=\(queuedTracks.count)")
+      return
+    }
     let entry = queuedTracks[position]
+    emit("[Engine] advance: step1 idx=\(entry.index) pos=\(position) queued=\(queuedTracks.count)")
     if position > 1 {
       emit("[AudioEngine] queue skipped \(position - 1) file(s) before idx=\(entry.index)")
     }
     queuedTracks.removeFirst(position)
+    emit("[Engine] advance: step2 dequeued")
     detachCurrentItem()
+    emit("[Engine] advance: step3 detached")
     currentItem = item
     trackIndex = entry.index
     tapAttached = entry.tapped
-    _ = beginSeek(nil, fallback: 0)
+    let advSerial = beginSeek(nil, fallback: 0)
+    emit("[Engine] advance: step4 seek serial=\(advSerial)")
     observeNewCurrentItem(item)
+    emit("[Engine] advance: step5 observing")
     let itemEndAction = endAction(forTrack: entry.index)
     DispatchQueue.main.async { self.player.actionAtItemEnd = itemEndAction }
     emit("[AudioEngine] queue moved on to idx=\(entry.index)")
     delegate?.engineDidChangeTrack(trackIndex: entry.index, totalTracks: trackUrls.count)
+    emit("[Engine] advance: step6 delegated")
     enqueueAhead()
   }
 
@@ -727,6 +741,7 @@ final class AbsorbAudioEngine: NSObject {
         self.queuedTracks.append((item: item, index: index, tapped: tap))
         self.lastQueuedIndex = index
         DispatchQueue.main.async {
+          self.emit("[Engine] queue: inserting idx=\(index)")
           // The file it goes after may have finished already.
           let inserted = self.player.items().contains { $0 === after }
             && self.player.canInsert(item, after: after)
@@ -734,6 +749,9 @@ final class AbsorbAudioEngine: NSObject {
             // audioMix must be set before playback starts or the tap is ignored.
             if tap { AbsorbAudioEQProcessor.shared.attachTapSync(to: item) }
             self.player.insert(item, after: after)
+            self.emit("[Engine] queue: inserted idx=\(index)")
+          } else {
+            self.emit("[Engine] queue: not inserted idx=\(index)")
           }
           self.queue.async {
             guard generation == self.aheadGeneration else { return }

@@ -4,6 +4,7 @@ import Flutter
 import UIKit
 import AVFoundation
 import AVKit
+import Darwin
 import BackgroundTasks
 import CoreMedia
 import Intents
@@ -17,6 +18,27 @@ import Translation
 import UserNotifications
 
 let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadlessExecution: true)
+
+  // MARK: - Diagnostic crash capture
+  static var crashFd: Int32 = -1
+
+  static func installCrashHandlers() {
+    let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? NSTemporaryDirectory()
+    let path = (docs as NSString).appendingPathComponent("absorb_crash.txt")
+    crashFd = open(path, O_CREAT | O_WRONLY | O_APPEND, 0o644)
+    NSSetUncaughtExceptionHandler { ex in
+      let text = "=== NSException \(ex.name.rawValue): \(ex.reason ?? "nil")" + nl + ex.callStackSymbols.joined(separator: nl) + nl + nl
+      if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
+    }
+    for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
+      signal(sig) { s in
+        let text = "=== signal \(s) at \(Date())" + nl + Thread.callStackSymbols.joined(separator: nl) + nl + nl
+        if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
+        signal(s, SIG_DFL)
+        raise(s)
+      }
+    }
+  }
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -45,6 +67,9 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Diagnostic (dsh-test build): record native crashes and exceptions to
+    // Documents/absorb_crash.txt so a silent exit leaves a trace.
+    AppDelegate.installCrashHandlers()
     // Start the shared Flutter engine (used by both phone scene and CarPlay scene)
     flutterEngine.run()
     GeneratedPluginRegistrant.register(with: flutterEngine)
