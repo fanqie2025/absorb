@@ -19,26 +19,42 @@ import UserNotifications
 
 let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadlessExecution: true)
 
+// MARK: - Diagnostic crash capture (dsh-test build only)
+// Both handlers run inside C callbacks, so they must be plain C-compatible
+// functions: a closure that touches AppDelegate state cannot be turned into a
+// C function pointer (Xcode: "A C function pointer cannot be formed from a
+// closure that captures context"). The file descriptor therefore lives here at
+// file scope, not on the class.
+private var dshCrashFd: Int32 = -1
+
+private func dshAppendCrash(_ text: String) {
+  guard dshCrashFd >= 0 else { return }
+  text.withCString { _ = write(dshCrashFd, $0, strlen($0)) }
+}
+
+private func dshUncaughtHandler(_ ex: NSException) {
+  let text = "=== NSException \(ex.name.rawValue): \(ex.reason ?? "nil")\n"
+    + ex.callStackSymbols.joined(separator: "\n") + "\n\n"
+  dshAppendCrash(text)
+}
+
+private func dshSignalHandler(_ sig: Int32) {
+  let text = "=== signal \(sig)\n"
+    + Thread.callStackSymbols.joined(separator: "\n") + "\n\n"
+  dshAppendCrash(text)
+  signal(sig, SIG_DFL)
+  raise(sig)
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate {
-  // MARK: - Diagnostic crash capture (dsh-test build only)
-  static var crashFd: Int32 = -1
-
   static func installCrashHandlers() {
     let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? NSTemporaryDirectory()
     let path = (docs as NSString).appendingPathComponent("absorb_crash.txt")
-    crashFd = open(path, O_CREAT | O_WRONLY | O_APPEND, 0o644)
-    NSSetUncaughtExceptionHandler { ex in
-      let text = "=== NSException \(ex.name.rawValue): \(ex.reason ?? "nil")\n" + ex.callStackSymbols.joined(separator: "\n") + "\n\n"
-      if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
-    }
+    dshCrashFd = open(path, O_CREAT | O_WRONLY | O_APPEND, 0o644)
+    NSSetUncaughtExceptionHandler(dshUncaughtHandler)
     for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
-      signal(sig) { s in
-        let text = "=== signal \(s) at \(Date())\n" + Thread.callStackSymbols.joined(separator: "\n") + "\n\n"
-        if crashFd >= 0 { text.withCString { _ = write(crashFd, $0, strlen($0)) } }
-        signal(s, SIG_DFL)
-        raise(s)
-      }
+      signal(sig, dshSignalHandler)
     }
   }
   private var widgetChannel: FlutterMethodChannel?
